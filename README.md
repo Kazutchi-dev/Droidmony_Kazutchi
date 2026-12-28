@@ -18,7 +18,7 @@
 
 Droidmony starts HUAWEI's own HarmonyOS 7 on your Android phone. Its programs run directly on the phone's CPU, and Droidmony's runtime takes the kernel's place. Besides the HarmonyOS of the Pura 70 Pro+, it also runs the desktop one of the MateBook Pro.
 
-> **Work in progress.** Expect rough edges. Only Snapdragon phones are supported for now.
+> **Work in progress.** Expect rough edges. The upstream build targets Snapdragon phones. This branch also provides an [experimental Tensor G4 build](docs/pixel.md) using Android Vulkan with a CPU fallback.
 
 ## What it can do
 
@@ -34,7 +34,7 @@ Droidmony starts HUAWEI's own HarmonyOS 7 on your Android phone. Its programs ru
 
 These are the next things to work on, in no fixed order. Help is welcome.
 
-- **GPUs other than Adreno.** The graphics driver only knows Qualcomm's Adreno, so phones with Mali, Immortalis, Xclipse or PowerVR cannot run HarmonyOS yet.
+- **Other GPUs.** Alongside the upstream Adreno path, the Pixel build has been tested with the Mali-G715 on a Pixel 9 Pro XL. Other Mali devices, Immortalis, Xclipse and PowerVR remain untested.
 - **Downloads from AppGallery.** It asks for a certificate that only HUAWEI's own devices carry. Signing in with a HUAWEI ID works, and `.hap` files can be installed from Droidmony.
 - **Calls and SMS.** The SIM's status is shown, but HarmonyOS cannot use it to call or text.
 - **Bluetooth, NFC and location.**
@@ -51,13 +51,13 @@ These are the next things to work on, in no fixed order. Help is welcome.
 
 Each HarmonyOS process is an ordinary Linux process inside the app. What Android's kernel lacks, and the system calls an app may not make, are handled by Droidmony's runtime.
 
-Graphics go to the phone's GPU through Mesa's Turnip driver, with a layer added for HarmonyOS. Drivers of Droidmony's own connect the display, touch, sound, video, cameras, Wi-Fi and SIM to Android.
+The Snapdragon path uses Mesa Turnip with an adapter for HarmonyOS. The Pixel path sends Vulkan commands to a worker in the same app that uses Android's Vulkan loader. Drivers of Droidmony's own connect the display, touch, sound, video, cameras, Wi-Fi and SIM to Android.
 
 More in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Getting started
 
-1. Download the APK from the [releases](https://github.com/NarYuki/Droidmony/releases/latest) and install it, or [build it yourself](docs/building.md).
+1. For Tensor G4, see the [Pixel build notes](docs/pixel.md). For the upstream build, download the APK from the [releases](https://github.com/NarYuki/Droidmony/releases/latest) and install it, or [build it yourself](docs/building.md).
 2. Open Droidmony and lift the limits on battery and processes in its setup. HarmonyOS runs more than 100 processes.
 3. Create a container. The app downloads the firmware from HUAWEI's server (7 GB, or 12 GB for the desktop), or takes an update package you already have.
 4. Start it, and go through the setup guide.

@@ -18,7 +18,7 @@
 
 Droidmony可以在Android手机上启动HUAWEI原版的HarmonyOS 7。程序直接在手机的CPU上运行，内核的工作由Droidmony的运行时承担。除了Pura 70 Pro+的HarmonyOS，也可以运行MateBook Pro的桌面版HarmonyOS。
 
-> **仍在开发中。** 部分功能还无法使用，显示也存在一些问题。目前仅支持搭载Snapdragon芯片的手机。
+> **仍在开发中。** 部分功能还无法使用，显示也存在一些问题。上游构建面向 Snapdragon 手机。本分支还提供 [Google Tensor G4 的实验构建](docs/pixel.md)，默认使用系统 Vulkan 驱动进行硬件加速，也可以切换到 CPU 兼容模式。
 
 ## 功能
 
@@ -34,7 +34,7 @@ Droidmony可以在Android手机上启动HUAWEI原版的HarmonyOS 7。程序直�
 
 以下是接下来想要实现的内容，没有固定的先后顺序，也欢迎参与。
 
-- **Adreno以外的GPU。** 图形驱动目前只支持Qualcomm的Adreno，因此搭载Mali、Immortalis、Xclipse或PowerVR的手机还无法运行HarmonyOS。
+- **其他 GPU。** 上游支持 Qualcomm Adreno，本分支另外实测了 Pixel 9 Pro XL 的 Tensor G4 和 Mali-G715。其他 Mali、Immortalis、Xclipse 和 PowerVR 设备尚未验证。
 - **从AppGallery下载应用。** 它要求提供只有HUAWEI真机才有的证书，因此无法使用。HUAWEI ID可以登录，应用可以通过Droidmony安装 `.hap` 文件。
 - **通话和短信。** 可以显示SIM卡状态，但无法在HarmonyOS中打电话或收发短信。
 - **蓝牙、NFC和定位。**
@@ -51,13 +51,13 @@ Droidmony可以在Android手机上启动HUAWEI原版的HarmonyOS 7。程序直�
 
 HarmonyOS的每个进程都作为应用内的普通Linux进程运行。Android内核没有的功能，以及应用无权使用的系统调用，都由Droidmony的运行时代为处理。
 
-图形部分使用Mesa的Turnip驱动，加上为HarmonyOS编写的适配层，交给手机的GPU绘制。画面、触摸、声音、视频、相机、Wi-Fi和SIM卡通过专用驱动与Android连接。
+骁龙路径使用 Mesa 的 Turnip 和鸿蒙适配层。Pixel 版通过应用内的 Android 子进程把 Vulkan 命令交给系统图形驱动。画面、触摸、声音、视频、相机、Wi-Fi和SIM卡通过专用驱动与Android连接。
 
 详情请参阅[docs/how-it-works.md](docs/how-it-works.md)（英文）。
 
 ## 开始使用
 
-1. 从[发布页面](https://github.com/NarYuki/Droidmony/releases/latest)下载APK并安装，也可以[自行构建](docs/building.zh.md)。
+1. 使用 Tensor G4 时，请按 [Pixel 版说明](docs/pixel.md)安装。使用上游构建时，从[发布页面](https://github.com/NarYuki/Droidmony/releases/latest)下载APK并安装，也可以[自行构建](docs/building.zh.md)。
 2. 打开Droidmony，在初次设置中解除电池和进程数的限制。HarmonyOS会使用100多个进程。
 3. 创建容器。应用会从HUAWEI的服务器下载固件（7 GB，桌面版为12 GB），也可以使用已有的更新包。
 4. 启动容器，完成初始设置。
