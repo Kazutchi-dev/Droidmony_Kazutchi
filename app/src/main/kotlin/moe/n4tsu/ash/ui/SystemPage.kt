@@ -25,6 +25,20 @@ import java.io.File
             val f = Identity.field(Identity.SERIAL)!!; edit(R.drawable.ic_key, l.t(f.text), s[f.key], "", check = { if (it.isBlank() || Identity.wrong(f.key, it.trim())) l.t(R.string.n_6_to_32_capitals_and) else null }) { set(f.key, it) }
             tap(R.drawable.ic_refresh, t(R.string.make_a_new_serial_number)) { ask = "serial" } }
         Group(t(R.string.display)) {
+            if (!d.pc && Limits.pixelMali) {
+                choice(R.drawable.ic_palette, t(R.string.pixel_backend),
+                    listOf("android" to l.t(R.string.pixel_android_vk), "cpu" to l.t(R.string.pixel_cpu)),
+                    s[Settings.PIXEL_BACKEND]) { set(Settings.PIXEL_BACKEND, it) }
+                choice(R.drawable.ic_fullscreen, t(R.string.pixel_resolution),
+                    listOf("native" to l.t(R.string.pixel_native), "100" to l.t(R.string.pixel_system),
+                        "67" to l.t(R.string.pixel_balanced), "50" to l.t(R.string.pixel_fast)),
+                    s[Settings.PIXEL_SCALE]) { set(Settings.PIXEL_SCALE, it) }
+                choice(R.drawable.ic_palette, t(R.string.pixel_renderer),
+                    listOf("skia" to l.t(R.string.pixel_skia), "ddgr" to l.t(R.string.pixel_ddgr)),
+                    s[Settings.PIXEL_ENGINE]) { set(Settings.PIXEL_ENGINE, it) }
+                switch(R.drawable.ic_layers, t(R.string.pixel_blur), t(R.string.pixel_blur_detail),
+                    s.on(Settings.PIXEL_BLUR), set = yes(Settings.PIXEL_BLUR))
+            }
             if (d.pc) { choice(R.drawable.ic_laptop_mac, t(R.string.size_of_the_desktop), listOf("480" to l.t(R.string.large_text), "600" to l.t(R.string.usual), "720" to l.t(R.string.wide), "840" to l.t(R.string.widest)), s[Settings.SIZE]) { set(Settings.SIZE, it) }
                 switch(R.drawable.ic_fullscreen, t(R.string.full_screen), t(R.string.also_beside_the_camera), s.on(Settings.FULL), set = yes(Settings.FULL)) }
             choice(R.drawable.ic_layers, t(R.string.glass), listOf("0" to l.t(R.string.full), "1" to l.t(R.string.less), "2" to l.t(R.string.least), "firmware" to l.t(R.string.as_the_model)), s[Settings.GLASS]) { set(Settings.GLASS, it) }

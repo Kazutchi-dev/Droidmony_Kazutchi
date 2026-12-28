@@ -42,7 +42,9 @@ object Limits {
         xiaomi -> Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter"); else -> null }?.takeIf { it.resolveActivity(c.packageManager) != null }
     fun openMaker(c: Context) { maker(c)?.let { open(c, it, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me(c))) } }
 
-    /** Only an Adreno can draw it. */
+    /** Pixel 9 uses Android Vulkan with a selectable CPU fallback. */
+    val pixelMali = BuildConfig.PIXEL_GRAPHICS && Build.SOC_MODEL.equals("Tensor G4", true) &&
+        !java.io.File("/dev/kgsl-3d0").exists()
     val snapdragon = Build.SOC_MANUFACTURER.let { it.equals("QTI", true) || it.equals("Qualcomm", true) } || java.io.File("/dev/kgsl-3d0").exists()
     val kernel: String = android.system.Os.uname().release
     /** Linux 4.19: the runtime puts programs at fixed places with MAP_FIXED_NOREPLACE (4.17), and learns of a dead process by pidfd_open, which Qualcomm's 4.19 has. */
