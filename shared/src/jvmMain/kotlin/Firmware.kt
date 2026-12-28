@@ -146,7 +146,7 @@ object Firmware {
     /** Lays what the archive has below `top` over a folder. Each file is finished before it takes the place of the old one, which a running program may still use. `where`: other places for some of them, or none. */
     fun lay(i: InputStream, top: String, root: File, where: (String) -> File? = { below(root, it) }) = walk(i) { e, body -> val f = if (e.name.startsWith("$top/") && e.name.length > top.length + 1) where(e.name.substring(top.length + 1).trimEnd('/')) else null
         if (f != null) when (e.kind) { '5' -> f.mkdirs(); '2' -> link(f, e.link); '0', '\u0000' -> put(f, e.run) { body.copyTo(it) } } }
-    private fun put(f: File, run: Boolean, from: (OutputStream) -> Unit) { val n = File(f.path + ".msh-new"); try { n.outputStream().use(from); if (run) n.setExecutable(true, false); java.nio.file.Files.move(n.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { n.delete() } }
+    private fun put(f: File, run: Boolean, from: (OutputStream) -> Unit) { val n = File(f.path + ".msh-new"); try { n.outputStream().use { out -> from(out); out.fd.sync() }; if (run) n.setExecutable(true, false); java.nio.file.Files.move(n.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { n.delete() } }
     private fun there(f: File) = f.isFile || java.nio.file.Files.isSymbolicLink(f.toPath())
 
     /**
@@ -156,6 +156,11 @@ object Firmware {
      */
     fun overlay(dir: File, kind: String, edited: File?, first: Boolean, ear: Upgrade.Ear = Upgrade.Ear { _, _, _ -> }, mine: () -> InputStream) {
         val root = File(dir, "root"); val list = File(dir, "laid"); val aside = File(dir, "original"); val tops = listOf("root", kind); val was = if (list.isFile) list.readLines().filter { it.isNotEmpty() }.toSet() else emptySet(); val sure = first || list.isFile // else it is not known which files are the firmware's
+        // Check the old list before moving anything. A hard reset can leave
+        // an otherwise correctly sized file full of NUL bytes.
+        if (was.any { p -> p.any { it < ' ' || it == '\uFFFD' } ||
+                p.split('/').any { it.isEmpty() || it == "." || it == ".." } })
+            throw IOException("Damaged container file list (laid)")
         fun way(p: String): File? { val w = p.split('/'); var f = root; for (x in w.dropLast(1)) { f = File(f, x); if (java.nio.file.Files.isSymbolicLink(f.toPath())) return null }; val e = edited?.let { File(it, p) }; return if (e != null && e.isFile) e else below(root, p) }
         fun away(p: String, copy: Boolean) { val o = File(aside, p); val f = way(p) ?: return; if (there(o) || !there(f)) return; o.parentFile.mkdirs(); if (copy || !f.path.startsWith(root.path + "/")) put(o, f.canExecute()) { x -> f.inputStream().use { it.copyTo(x) } } else java.nio.file.Files.move(f.toPath(), o.toPath()) }
         fun save(l: Set<String>) { put(list, false) { o -> o.write(l.sorted().joinToString("") { "$it\n" }.toByteArray()) } }
