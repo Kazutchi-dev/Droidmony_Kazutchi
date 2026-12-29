@@ -1,0 +1,70 @@
+name: PowerVR experimental APK
+on:
+  push:
+    branches: [powervr-g5-bringup]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: powervr-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PIXEL: '1'
+      PIXEL_GPU_ONLY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Repository and memory policy checks
+        run: |
+          sh tools/check.sh
+          c++ -std=c++17 -Wall -Wextra -Werror tests/powervr_policy_test.cc -o /tmp/powervr-policy
+          /tmp/powervr-policy
+      - uses: ./.github/actions/parts
+      - name: Matching Vulkan registry and headers
+        run: |
+          git init -q "$RUNNER_TEMP/vulkan-headers"
+          git -C "$RUNNER_TEMP/vulkan-headers" fetch --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git refs/tags/v1.4.341
+          git -C "$RUNNER_TEMP/vulkan-headers" checkout --detach FETCH_HEAD
+          cp -a "$RUNNER_TEMP/vulkan-headers/include/." build/sysroot/vulkan/
+          mkdir -p build/sysroot/vulkan/registry
+          cp "$RUNNER_TEMP/vulkan-headers/registry/vk.xml" build/sysroot/vulkan/registry/
+          echo '006807a47518e9ab23ecf7f4c95d936aab477a20d27a9a7ac23cedefb7210178  build/sysroot/vulkan/registry/vk.xml' | sha256sum -c -
+      - name: Build Android Vulkan bridge and APK
+        run: |
+          sh drivers/vkbridge/build.sh
+          sh tests/pixel/check.sh
+          sh build.sh
+      - name: Verify package and signature
+        run: |
+          unzip -tq build/droidmony.apk
+          unzip -l build/droidmony.apk | grep 'lib/arm64-v8a/libpixelvk.so'
+          unzip -l build/droidmony.apk | grep 'lib/arm64-v8a/libpixelspawn.so'
+          unzip -l build/droidmony.apk | grep 'assets/msh.bin.pixel'
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --verbose build/droidmony.apk
+          sha256sum build/droidmony.apk > build/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: droidmony-powervr-experimental
+          path: |
+            build/droidmony.apk
+            build/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: powervr-build-logs
+          path: |
+            build/mesa/*.log
+            build/gradle/shared/reports
+          if-no-files-found: ignore

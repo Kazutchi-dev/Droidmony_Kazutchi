@@ -18,6 +18,7 @@
 #include "cache.h"
 #include "handles.h"
 #include "powervr_policy.h"
+#include "powervr_probe.h"
 static CompositorCache cache;
 static bool extension(const char*,bool);
 
@@ -423,11 +424,11 @@ static void before(Wire&w,ACreateDevice&a){
     VkPhysicalDeviceMemoryProperties p{};
     vkGetPhysicalDeviceMemoryProperties(a.physicalDevice,&p);
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&hp};
+    bool native=isPowerVR(a.physicalDevice);
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,native?nullptr:&hp};
     vkGetPhysicalDeviceProperties2(a.physicalDevice,&p2);
     LOG("physical device %s %u types host alignment %llu",p2.properties.deviceName,
         p.memoryTypeCount,(unsigned long long)hp.minImportedHostPointerAlignment);
-    bool native=msh_pvr::isVendor(p2.properties.vendorID);
     if(!native&&(p.memoryTypeCount!=cached||!hp.minImportedHostPointerAlignment||hp.minImportedHostPointerAlignment>4096||
        p.memoryTypes[nativeCached].propertyFlags!=11||p.memoryTypes[0].propertyFlags!=7)){
         w.ok=false;return;
@@ -675,6 +676,7 @@ static void* serve(void*arg){
     return nullptr;
 }
 int main(int argc,char**argv){
+    if(argc==2&&!strcmp(argv[1],"--powervr-probe"))return msh_pvr::probe();
     if((argc!=3&&argc!=4)||strcmp(argv[1],"--fd")||strcmp(argv[2],"3"))return 2;
     if(argc==4&&!strcmp(argv[3],"--cache")){
         struct stat st{};

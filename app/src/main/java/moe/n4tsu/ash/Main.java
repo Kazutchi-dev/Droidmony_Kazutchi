@@ -312,6 +312,19 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
           monitor.end();
           return false;
         }
+        if (androidGpu && "Tensor G5".equalsIgnoreCase(android.os.Build.SOC_MODEL)) {
+          File probeLog = new File(base, "run/powervr-probe.log");
+          File worker = new File(getApplicationInfo().nativeLibraryDir, "libpixelvk.so");
+          java.lang.Process probe = new ProcessBuilder(worker.getAbsolutePath(), "--powervr-probe")
+              .redirectErrorStream(true).redirectOutput(probeLog).start();
+          boolean exited = probe.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
+          if (!exited) probe.destroyForcibly();
+          if (!exited || probe.exitValue() != 0) {
+            String details = exited ? Store.read(probeLog) : "PowerVR probe timed out";
+            android.util.Log.e("msh", details);
+            logo(false); show(details); refused = true; monitor.end(); return false;
+          }
+        }
         // Guest services may start with a freshly constructed environment.
         prepareCache();
         File selection = new File(root, "vendor/etc/msh_pixel_vulkan");
