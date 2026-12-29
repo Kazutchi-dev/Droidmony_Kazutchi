@@ -10,3 +10,9 @@ The first on-device probe reported PowerVR D-Series DXT-48-1536 MC1 (0x1010), Vu
 PVR 2 uses the upstream Skia renderer option with blur disabled and does not force ROAA on unsupported drivers. A new isolated image test requires actual Android display-buffer allocation, linear DMA-BUF Vulkan import, GPU color clear and CPU readback before attempting HarmonyOS boot. This does not establish general image compatibility or a complete Skia boot. Stop on any unexpected failure or device instability.
 
 PVR 2 has a separate package ID (moe.n4tsu.ash.pixel.pvr2) because CI 1 used a one-off signing key that was not retained. It will not replace or erase the first app; firmware is in app-private storage and may need a separate installation. No signing key is committed or published.
+
+## PVR 3 onward: permanent app identity
+
+The updateable build uses `moe.n4tsu.ash.pixel.pvr` and monotonically increasing workflow run numbers as versionCode. PVR 1 and 2 used discarded ephemeral keys. Their APK hashes cannot recover those private keys. Keep both old installations intact if they contain data; PVR 3 is a one-time separate install.
+
+Before the workflow runs, the owner must configure the Actions secret `PVR_SIGNING_BUNDLE`: one line consisting of the keystore password, a colon, and the base64-encoded PKCS12 keystore with alias `droidmony`. Keep a separate private offline backup. The expected public certificate SHA-256 is `e6b71d4b0c8891f690fc63e1bddbd5f010b5ab97acd7640bfdc7c6c3d94cb975`. The preflight rejects missing or incorrect keys; final signing occurs in a fresh runner without repository checkout. Only the final `droidmony-powervr-updateable` artifact is intended for installation; the internal intermediate is not. No private signing material is committed, logged, cached or uploaded as an Actions artifact.

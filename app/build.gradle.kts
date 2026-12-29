@@ -7,13 +7,13 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig { applicationId = "moe.n4tsu.ash"; minSdk = 31; targetSdk = 36; versionCode = 1; versionName = "0.1.0"; ndk { abiFilters += "arm64-v8a" } }
     defaultConfig {
-        manifestPlaceholders["appLabel"] = if (pixel && !pixelCpu) "Droidmony PVR 2" else if (pixel) "Droidmony Pixel" else "Droidmony"
+        manifestPlaceholders["appLabel"] = if (pixel && !pixelCpu) "Droidmony PVR" else if (pixel) "Droidmony Pixel" else "Droidmony"
         buildConfigField("boolean", "PIXEL_GRAPHICS", pixel.toString())
         buildConfigField("boolean", "PIXEL_CPU", pixelCpu.toString())
         if (pixel) {
-            applicationId = if (pixelCpu) "moe.n4tsu.ash.pixel" else "moe.n4tsu.ash.pixel.pvr2"
-            versionNameSuffix = if (pixelCpu) "-pixel" else "-pvr2"
-            if (!pixelCpu) versionCode = 2
+            applicationId = if (pixelCpu) "moe.n4tsu.ash.pixel" else "moe.n4tsu.ash.pixel.pvr"
+            versionNameSuffix = if (pixelCpu) "-pixel" else "-pvr"
+            if (!pixelCpu) versionCode = providers.environmentVariable("PVR_VERSION_CODE").orNull?.toInt()?.also { require(it >= 3) } ?: 3
         }
     }
     // the key the app on the phone was signed with: with another one Android would want it removed first, and HarmonyOS' data with it. build.sh sets these
