@@ -448,6 +448,22 @@ template<class T> static int64_t sendCall(Op op,T& a,bool batch){
             w->recent.req.kind=0;
             return 0;
         }
+    }else if constexpr(__is_same(T,AGetBufferMemoryRequirements2)||__is_same(T,AGetImageMemoryRequirements2)){
+        // Requirements2 can request additional driver data via pNext.
+        // The original query covers only the three basic requirements.
+        if(a.pInfo&&!a.pInfo->pNext&&a.pMemoryRequirements&&!a.pMemoryRequirements->pNext){
+            uint32_t kind;
+            uint64_t id;
+            if constexpr(__is_same(T,AGetBufferMemoryRequirements2)){
+                kind=RequirementResult::Buffer;id=(uint64_t)a.pInfo->buffer;
+            }else{
+                kind=RequirementResult::Image;id=(uint64_t)a.pInfo->image;
+            }
+            if(w->recent.read(kind,a.device,id,&a.pMemoryRequirements->memoryRequirements)){
+                w->recent.req.kind=0;
+                return 0;
+            }
+        }
     }
     w->recent.req.kind=0;
     if constexpr(__is_same(T,ACreateBuffer)||__is_same(T,ACreateImage)){

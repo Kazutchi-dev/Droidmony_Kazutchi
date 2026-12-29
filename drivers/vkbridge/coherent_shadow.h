@@ -2,12 +2,37 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 // Staging mappings cannot share the driver's native pointer. Keep the last
 // synchronized guest bytes so a fence readback does not erase later host
 // writes and a submission does not write back untouched, potentially stale bytes.
 // The caller must still respect Vulkan execution/memory synchronization.
 namespace msh_pvr {
+// The guest and shadow already agree for these bytes. Read the native
+// mapping once and leave both cached copies alone if the GPU did not change
+// the line. The native coherent PowerVR mapping can be uncached on the CPU.
+inline void readClean(uint8_t* guest,const uint8_t* gpu,uint8_t* shadow,size_t n){
+#if defined(__aarch64__)
+    for(;n>=64;n-=64,guest+=64,gpu+=64,shadow+=64){
+        auto a=vld1q_u8(gpu);
+        auto b=vld1q_u8(gpu+16);
+        auto c=vld1q_u8(gpu+32);
+        auto d=vld1q_u8(gpu+48);
+        auto ab=vorrq_u8(veorq_u8(a,vld1q_u8(shadow)),veorq_u8(b,vld1q_u8(shadow+16)));
+        auto cd=vorrq_u8(veorq_u8(c,vld1q_u8(shadow+32)),veorq_u8(d,vld1q_u8(shadow+48)));
+        if(!vmaxvq_u8(vorrq_u8(ab,cd)))continue;
+        vst1q_u8(guest,a);vst1q_u8(shadow,a);
+        vst1q_u8(guest+16,b);vst1q_u8(shadow+16,b);
+        vst1q_u8(guest+32,c);vst1q_u8(shadow+32,c);
+        vst1q_u8(guest+48,d);vst1q_u8(shadow+48,d);
+    }
+#endif
+    if(n){memcpy(guest,gpu,n);memcpy(shadow,guest,n);}
+}
+
 // A line is at most 64 bytes. Each bit corresponds to one differing byte.
 inline uint64_t dirtyBytes(const uint8_t* guest,const uint8_t* shadow,size_t n){
     uint64_t mask=0;
@@ -45,7 +70,7 @@ inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,b
     while(n){
         size_t page=n<4096?n:4096;
         if(!memcmp(guest,shadow,page)){
-            if(!upload){memcpy(guest,gpu,page);memcpy(shadow,guest,page);}
+            if(!upload)readClean(guest,gpu,shadow,page);
             guest+=page;gpu+=page;shadow+=page;n-=page;
             continue;
         }
@@ -59,18 +84,14 @@ inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,b
                 if(!upload)clean+=k;
             }else{
                 if(clean){
-                    memcpy(guest-clean,gpu-clean,clean);
-                    memcpy(shadow-clean,guest-clean,clean);
+                    readClean(guest-clean,gpu-clean,shadow-clean,clean);
                     clean=0;
                 }
                 mergeDirty(guest,gpu,shadow,k,upload);
             }
             guest+=k;gpu+=k;shadow+=k;left-=k;n-=k;
         }
-        if(clean){
-            memcpy(guest-clean,gpu-clean,clean);
-            memcpy(shadow-clean,guest-clean,clean);
-        }
+        if(clean)readClean(guest-clean,gpu-clean,shadow-clean,clean);
     }
 }
 }

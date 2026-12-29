@@ -68,13 +68,13 @@ struct Pages {
 // page-aligned, cached, imported host allocations. Keep image memory native.
 static constexpr unsigned cached=4, coherent=5, nativeCached=2;
 struct Allocation {
-    VkDevice device=VK_NULL_HANDLE;
     uint64_t size=0,offset=0,length=0;
     uint32_t type=0;
     void*gpu=nullptr;
     std::unique_ptr<Pages> pages;
     bool nativeMemory=false;
     uint32_t flags=0;
+    size_t activeIndex=0;
     bool direct() const {return !nativeMemory&&(type==cached||type==coherent);}
     bool automatic() const {return nativeMemory?msh_pvr::coherentHost(flags):type==coherent||type==0;}
     void copy(bool upload,VkDeviceSize start=0,VkDeviceSize bytes=VK_WHOLE_SIZE){
@@ -90,12 +90,40 @@ struct Allocation {
         }else if(upload)memcpy(b,a,to-from);else memcpy(a,b,to-from);
     }
 };
-static std::mutex memoryLock;
-static std::unordered_map<VkDeviceMemory,Allocation> allocations;
-// PowerVR uses native Vulkan allocations plus shared staging pages, not G715 synthetic types.
-static std::unordered_map<VkDevice,VkPhysicalDeviceMemoryProperties> nativeMemoryTypes;
+// Queue boundaries touch only this device's live coherent mappings, even
+// when other Vulkan clients in the renderer are allocating or syncing.
+struct DeviceMemory {
+    std::mutex mutex;
+    VkPhysicalDeviceMemoryProperties nativeTypes{};
+    std::unordered_map<VkDeviceMemory,Allocation> allocations;
+    struct Mapping {VkDeviceMemory memory;Allocation* allocation;};
+    std::vector<Mapping> active;
+
+    void mapped(VkDeviceMemory mem,Allocation& a){
+        if(!a.automatic())return;
+        a.activeIndex=active.size();
+        active.push_back({mem,&a});
+    }
+    void unmapped(Allocation& a){
+        if(!a.gpu||!a.automatic())return;
+        const auto last=active.back();
+        active[a.activeIndex]=last;
+        last.allocation->activeIndex=a.activeIndex;
+        active.pop_back();
+    }
+};
+static std::mutex deviceMemoryLock;
+static std::unordered_map<VkDevice,std::shared_ptr<DeviceMemory>> deviceMemory;
+static std::shared_ptr<DeviceMemory> memoryFor(VkDevice device){
+    std::lock_guard guard(deviceMemoryLock);
+    auto it=deviceMemory.find(device);
+    return it==deviceMemory.end()?nullptr:it->second;
+}
 static bool isPowerVR(VkPhysicalDevice p){ VkPhysicalDeviceProperties props{}; vkGetPhysicalDeviceProperties(p,&props); return msh_pvr::isVendor(props.vendorID); }
-static bool nativeDevice(VkDevice d){ std::lock_guard guard(memoryLock); return nativeMemoryTypes.find(d)!=nativeMemoryTypes.end(); }
+static bool nativeDevice(VkDevice d){
+    auto memory=memoryFor(d);
+    return memory&&memory->nativeTypes.memoryTypeCount;
+}
 
 #if PIXEL_VK_STATS
 // Optional performance diagnostics. Timings, counts and API names only.
@@ -177,6 +205,7 @@ struct Wire:Cursor {
     VkExternalMemoryBufferCreateInfo hostBuffer{};
     VkImportMemoryHostPointerInfoEXT imported{};
     Allocation created;
+    std::unique_ptr<Pages> freeingPages;
     uint64_t packets=0,calls=0,submits=0;
     void begin(unsigned cmd){
         op=cmd;
@@ -332,11 +361,13 @@ struct Wire:Cursor {
         for(auto&out:outputs)memcpy(shared+out.offset,base+out.offset,out.size);
     }
     VkResult map(VkDevice d,VkDeviceMemory mem,VkDeviceSize off,VkDeviceSize size,VkMemoryMapFlags flags){
-        std::lock_guard guard(memoryLock);
-        auto it=allocations.find(mem);
-        if(it==allocations.end())return VK_ERROR_MEMORY_MAP_FAILED;
+        auto memory=memoryFor(d);
+        if(!memory)return VK_ERROR_MEMORY_MAP_FAILED;
+        std::lock_guard guard(memory->mutex);
+        auto it=memory->allocations.find(mem);
+        if(it==memory->allocations.end())return VK_ERROR_MEMORY_MAP_FAILED;
         auto&a=it->second;
-        if(a.device!=d||a.gpu||off>=a.size)return VK_ERROR_MEMORY_MAP_FAILED;
+        if(a.gpu||off>=a.size)return VK_ERROR_MEMORY_MAP_FAILED;
         if(size==VK_WHOLE_SIZE)size=a.size-off;
         if(!size||size>a.size-off)return VK_ERROR_MEMORY_MAP_FAILED;
         if(!a.direct()){
@@ -365,27 +396,33 @@ struct Wire:Cursor {
         }else if(a.nativeMemory&&a.pages->shadow!=MAP_FAILED){
             memcpy(a.pages->cpu,p,size);memcpy(a.pages->shadow,a.pages->cpu,size);
         }else a.copy(false);
+        memory->mapped(mem,a);
         transfer=size;absolute=a.direct();
         return VK_SUCCESS;
     }
     void unmap(VkDeviceMemory mem){
-        std::lock_guard guard(memoryLock);
-        auto it=allocations.find(mem);
-        if(it==allocations.end())return;
+        auto memory=memoryFor(device);
+        if(!memory)return;
+        std::lock_guard guard(memory->mutex);
+        auto it=memory->allocations.find(mem);
+        if(it==memory->allocations.end())return;
         auto&a=it->second;
         if(!a.nativeMemory&&a.type==coherent&&a.gpu){
             VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
             range.memory=mem;range.offset=a.offset;range.size=a.length;
-            vkFlushMappedMemoryRanges(a.device,1,&range);
+            vkFlushMappedMemoryRanges(device,1,&range);
         }else if(a.automatic())a.copy(true);
+        memory->unmapped(a);
         a.gpu=nullptr;
         if(!a.direct())a.pages.reset();
     }
     void ranges(bool upload,uint32_t n,const VkMappedMemoryRange*p){
-        std::lock_guard guard(memoryLock);
+        auto memory=memoryFor(device);
+        if(!memory)return;
+        std::lock_guard guard(memory->mutex);
         for(unsigned j=0;j<n;j++){
-            auto it=allocations.find(p[j].memory);
-            if(it!=allocations.end())it->second.copy(upload,p[j].offset,p[j].size);
+            auto it=memory->allocations.find(p[j].memory);
+            if(it!=memory->allocations.end())it->second.copy(upload,p[j].offset,p[j].size);
         }
     }
     // A coherent buffer requested by the caller uses type 2 internally.
@@ -395,14 +432,15 @@ struct Wire:Cursor {
 #if PIXEL_VK_STATS
         auto begin=nanos();
 #endif
-        std::lock_guard guard(memoryLock);
+        auto memory=memoryFor(device);
+        if(!memory)return;
+        std::lock_guard guard(memory->mutex);
 #if PIXEL_VK_STATS
         metrics.lockNs+=nanos()-begin;
         if(upload)++metrics.uploads;else ++metrics.readbacks;
 #endif
-        for(auto&[mem,a]:allocations){
-            if(device!=a.device || !a.gpu || !a.automatic())continue;
-
+        for(auto&[mem,mapping]:memory->active){
+            auto& a=*mapping;
 #if PIXEL_VK_STATS
             ++metrics.copies;metrics.bytes+=a.length;
             if(upload)metrics.uploadBytes+=a.length;
@@ -475,10 +513,12 @@ static void before(Wire&w,ACreateDevice&a){
 }
 static void after(Wire&,ACreateDevice&a,int64_t r){
     if(!r&&a.pDevice&&*a.pDevice){
-        if(isPowerVR(a.physicalDevice)){
-            VkPhysicalDeviceMemoryProperties p{};
-            vkGetPhysicalDeviceMemoryProperties(a.physicalDevice,&p);
-            std::lock_guard guard(memoryLock);nativeMemoryTypes.emplace(*a.pDevice,p);
+        auto memory=std::make_shared<DeviceMemory>();
+        if(isPowerVR(a.physicalDevice))
+            vkGetPhysicalDeviceMemoryProperties(a.physicalDevice,&memory->nativeTypes);
+        {
+            std::lock_guard guard(deviceMemoryLock);
+            deviceMemory.emplace(*a.pDevice,std::move(memory));
         }
         cache.start(a.physicalDevice,*a.pDevice);
     }
@@ -551,14 +591,13 @@ static void after(Wire&,AGetBufferMemoryRequirements2&a,int64_t){hostTypes(a.dev
 static void before(Wire&w,AAllocateMemory&a){
     auto*c=const_cast<VkMemoryAllocateInfo*>(a.pAllocateInfo);
     auto&v=w.created;
-    v=Allocation{};v.size=c->allocationSize;v.type=c->memoryTypeIndex;v.device=w.device;
-    {
-        std::lock_guard guard(memoryLock);
-        auto it=nativeMemoryTypes.find(w.device);
-        if(it!=nativeMemoryTypes.end()){
-            if(v.type>=it->second.memoryTypeCount){w.ok=false;return;}
-            v.nativeMemory=true;v.flags=it->second.memoryTypes[v.type].propertyFlags;
-        }
+    v=Allocation{};v.size=c->allocationSize;v.type=c->memoryTypeIndex;
+    auto memory=memoryFor(w.device);
+    if(!memory){w.ok=false;return;}
+    const auto& types=memory->nativeTypes;
+    if(types.memoryTypeCount){
+        if(v.type>=types.memoryTypeCount){w.ok=false;return;}
+        v.nativeMemory=true;v.flags=types.memoryTypes[v.type].propertyFlags;
     }
     if(!v.direct())return;
     v.pages=std::make_unique<Pages>();
@@ -577,14 +616,25 @@ static void before(Wire&w,AAllocateMemory&a){
 }
 static void after(Wire&w,AAllocateMemory&a,int64_t r){
     if(!r){
-        std::lock_guard guard(memoryLock);
-        allocations[*a.pMemory]=std::move(w.created);
+        auto memory=memoryFor(w.device);
+        if(!memory)return;
+        std::lock_guard guard(memory->mutex);
+        memory->allocations.emplace(*a.pMemory,std::move(w.created));
     }else w.created=Allocation{};
 }
-static void after(Wire&,AFreeMemory&a,int64_t){
-    std::lock_guard guard(memoryLock);
-    allocations.erase(a.memory);
+static void before(Wire&w,AFreeMemory&a){
+    auto memory=memoryFor(w.device);
+    if(!memory)return;
+    std::lock_guard guard(memory->mutex);
+    auto it=memory->allocations.find(a.memory);
+    if(it==memory->allocations.end())return;
+    // Stop queue-boundary copies before the driver unmaps or frees memory.
+    // Imported pages must stay alive across the driver call.
+    memory->unmapped(it->second);
+    w.freeingPages=std::move(it->second.pages);
+    memory->allocations.erase(it);
 }
+static void after(Wire&w,AFreeMemory&,int64_t){w.freeingPages.reset();}
 static void before(Wire&w,AUnmapMemory&a){w.unmap(a.memory);}
 static void before(Wire&w,AUnmapMemory2&a){w.unmap(a.pMemoryUnmapInfo->memory);}
 static void before(Wire&w,AFlushMappedMemoryRanges&a){w.ranges(true,a.memoryRangeCount,a.pMemoryRanges);}
@@ -624,10 +674,13 @@ static void after(Wire&w,AResetDescriptorPool&a,int64_t r){
 static void after(Wire&w,ADestroyDevice&,int64_t){
     ++dispatchGeneration;
     dropChildren(K_Unknown,0,w.device,w.instance);
-    std::lock_guard guard(memoryLock);
-    nativeMemoryTypes.erase(w.device);
-    for(auto it=allocations.begin();it!=allocations.end();){
-        if(it->second.device==w.device)it=allocations.erase(it);else ++it;
+    std::shared_ptr<DeviceMemory> retired;
+    {
+        std::lock_guard guard(deviceMemoryLock);
+        auto it=deviceMemory.find(w.device);
+        if(it==deviceMemory.end())return;
+        retired=std::move(it->second);
+        deviceMemory.erase(it);
     }
 }
 static void after(Wire&w,ADestroyInstance&,int64_t){

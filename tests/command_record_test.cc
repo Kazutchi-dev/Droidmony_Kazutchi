@@ -7,7 +7,7 @@ static constexpr unsigned token=0x212137;
 struct Reader {
     Wire* wire;
     int socket;
-    unsigned draws=0,scissors=0,uploads=0,finished=0,transactions=0;
+    unsigned draws=0,scissors=0,uploads=0,finished=0,transactions=0,requirements=0;
     static void* run(void* context){
         auto& r=*static_cast<Reader*>(context);
         auto& transfer=exchangeAt(r.wire->base);
@@ -44,6 +44,8 @@ struct Reader {
                 }else if(cmd->op==OP_EndCommandBuffer){
                     r.finished++;
                     assert(at+cmd->bytes==pkt.bytes);
+                }else if(cmd->op==OP_GetBufferMemoryRequirements2){
+                    r.requirements++;
                 }else assert(false);
                 at+=cmd->bytes;
             }
@@ -123,10 +125,31 @@ int main(int argc,char**){
     AEndCommandBuffer end{cmd};
     assert(!sendRaw(&w,OP_EndCommandBuffer,end,false));
     assert(!q.used&&!w.dead&&w.pos==0&&w.limit==capacity);
+
+    assert(!pthread_once(&once,makeKey));
+    assert(!pthread_setspecific(key,&w));
+    auto device=(VkDevice)&q;
+    auto buffer=(VkBuffer)0x42;
+    VkBufferMemoryRequirementsInfo2 info{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};
+    info.buffer=buffer;
+    VkMemoryRequirements2 output{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    AGetBufferMemoryRequirements2 query{device,&info,&output};
+    w.recent={device,(uint64_t)buffer,{32768,4096,4,RequirementResult::Buffer}};
+    assert(!sendCall(OP_GetBufferMemoryRequirements2,query,false));
+    assert(output.memoryRequirements.size==32768&&output.memoryRequirements.alignment==4096&&
+           output.memoryRequirements.memoryTypeBits==4&&!w.recent.req.kind);
+    assert(!sendCall(OP_GetBufferMemoryRequirements2,query,false));
+    VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    output.pNext=&dedicated;
+    w.recent={device,(uint64_t)buffer,{65536,4096,4,RequirementResult::Buffer}};
+    assert(!sendCall(OP_GetBufferMemoryRequirements2,query,false));
+    assert(output.memoryRequirements.size==32768&&!w.recent.req.kind);
+    assert(!pthread_setspecific(key,nullptr));
+
     assert(!shutdown(w.socketFd,SHUT_RDWR));
     assert(!pthread_join(id,nullptr));
     close(r.socket);
-    assert(r.draws==2601&&r.scissors==85&&r.finished==1&&r.uploads==8&&r.transactions>=9);
+    assert(r.draws==2601&&r.scissors==85&&r.finished==1&&r.uploads==8&&r.transactions>=9&&r.requirements==2);
     printf("Command recording: %u draws, %u clips, %u uploads, %u packets, thread handoff OK\n",
            r.draws,r.scissors,r.uploads,r.transactions);
     if(argc>2){

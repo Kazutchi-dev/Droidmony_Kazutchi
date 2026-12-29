@@ -65,5 +65,23 @@ int main(){
         }
     }
     assert(!munmap(p,4*page));
-    puts("Dirty-byte masks, 512 staging merges, and scalar comparison guard-page tests passed");
+
+    p=static_cast<uint8_t*>(mmap(nullptr,6*page,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
+    assert(p!=MAP_FAILED);
+    auto* guest=p;
+    auto* gpu=p+2*page;
+    auto* shadow=p+4*page;
+    for(auto* mapping:{guest,gpu,shadow})assert(!mprotect(mapping,page,PROT_READ|PROT_WRITE));
+    for(size_t n:{size_t(0),size_t(1),size_t(63),size_t(64),size_t(65),size_t(255),page-1,page}){
+        memset(guest,0x80,page);memset(shadow,0x80,page);memset(gpu,0x80,page);
+        const size_t start=page-n;
+        for(size_t i=start;i<page;i+=131)gpu[i]=0x11;
+        if(n)gpu[page-1]=0x42;
+        for(int pass=0;pass<2;++pass){
+            msh_pvr::mergeCoherent(guest+start,gpu+start,shadow+start,n,false);
+            assert(!memcmp(guest,gpu,page)&&!memcmp(shadow,gpu,page));
+        }
+    }
+    assert(!munmap(p,6*page));
+    puts("Dirty-byte masks, 512 staging merges, and comparison/readback guard-page tests passed");
 }
