@@ -39,6 +39,11 @@ static int sharedPages(const char*name,size_t bytes){
 }
 static bool sendPacket(int socket,const Packet& p,const Files& f){
     if(f.count>maxFiles)return false;
+    if(!f.count){
+        ssize_t sent;
+        do sent=::send(socket,&p,sizeof p,MSG_NOSIGNAL);while(sent<0 && errno==EINTR);
+        return sent==sizeof p;
+    }
     iovec i{(void*)&p,sizeof p};
     msghdr m{};m.msg_iov=&i;m.msg_iovlen=1;
     alignas(8) char ancillary[CMSG_SPACE(sizeof(f.fds))]={};

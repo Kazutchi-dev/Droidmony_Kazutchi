@@ -7,6 +7,9 @@ using Size = __SIZE_TYPE__;
 using Word = unsigned long long;
 struct __attribute__((packed,may_alias)) Block { Word value; };
 
+struct __attribute__((packed,may_alias)) Half { unsigned int value; };
+struct __attribute__((packed,may_alias)) Pair { unsigned short value; };
+
 inline void* copy(void* dst, const void* src, Size n) {
     auto* d = static_cast<Byte*>(dst);
     auto* s = static_cast<const Byte*>(src);
@@ -29,7 +32,15 @@ inline void* copy(void* dst, const void* src, Size n) {
         s += 8;
         d += 8;
     }
-    while (n--) { *d++ = *s++; asm volatile(""); }
+    if (n & 4) {
+        reinterpret_cast<Half*>(d)->value = reinterpret_cast<const Half*>(s)->value;
+        d += 4; s += 4;
+    }
+    if (n & 2) {
+        reinterpret_cast<Pair*>(d)->value = reinterpret_cast<const Pair*>(s)->value;
+        d += 2; s += 2;
+    }
+    if (n & 1) *d = *s;
     return dst;
 }
 
@@ -49,7 +60,9 @@ inline void* fill(void* dst, int byte, Size n) {
         n -= 8;
         d += 8;
     }
-    while (n--) { *d++ = static_cast<Byte>(byte); asm volatile(""); }
+    if (n & 4) { reinterpret_cast<Half*>(d)->value = static_cast<unsigned int>(value); d += 4; }
+    if (n & 2) { reinterpret_cast<Pair*>(d)->value = static_cast<unsigned short>(value); d += 2; }
+    if (n & 1) *d = static_cast<Byte>(byte);
     return dst;
 }
 }

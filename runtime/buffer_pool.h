@@ -51,13 +51,16 @@ template<class P,class Make> auto allocate(P*p,unsigned long n,bool async,Make m
     }
     best->freed=false;best->async=async;best->t=nullptr;best->node=nullptr;best->dsz=best->osz=0;
     if(async)p->freeasync-=n+64;
-    unsigned h=liveBucket(best->off);best->next_live=p->live[h];p->live[h]=best;
+    unsigned h=liveBucket(best->off);best->next_live=p->live[h];// A live buffer cannot be in a free bin. Reuse its backward link.
+    if(best->next_live)best->next_live->prev_free=best;
+    p->live[h]=best;
     return best;
 }
 template<class P,class B,class Drop> void release(P*p,B*b,Drop drop){
-    auto**q=&p->live[liveBucket(b->off)];
-    while(*q&&*q!=b)q=&(*q)->next_live;
-    if(*q)*q=b->next_live;
+    if(b->prev_free)b->prev_free->next_live=b->next_live;
+    else p->live[liveBucket(b->off)]=b->next_live;
+    if(b->next_live)b->next_live->prev_free=b->prev_free;
+    b->prev_free=nullptr;
     b->next_live=nullptr;
     if(b->async)p->freeasync+=b->size+64;
     b->freed=true;

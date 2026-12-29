@@ -18,7 +18,7 @@ static void run(unsigned seed,unsigned long cap,unsigned steps){
         for(auto*b=p.bufs;b;b=b->n){assert(j<ref.size());auto r=ref[j++];assert(b->off==r.off&&b->size==r.size&&b->freed==r.free&&b->p==prev);if(!b->freed){assert(b->async==r.async);assert(msh_buffers::lookup(&p,b->off)==b);ls.insert(b);}else{assert(!msh_buffers::lookup(&p,b->off));fs.insert(b);}prev=b;}
         assert(j==ref.size());unsigned mask=0;
         for(unsigned c=0;c<msh_buffers::bins;c++){Buf*pr=nullptr;if(p.freebins[c])mask|=1u<<c;for(auto*b=p.freebins[c];b;b=b->next_free){assert(b->freed&&b->prev_free==pr&&msh_buffers::sizeClass(b->size)==c);assert(fs.erase(b)==1);pr=b;}}
-        for(unsigned h=0;h<msh_buffers::buckets;h++)for(auto*b=p.live[h];b;b=b->next_live){assert(!b->freed&&msh_buffers::liveBucket(b->off)==h);assert(ls.erase(b)==1);}
+        for(unsigned h=0;h<msh_buffers::buckets;h++)for(auto*b=p.live[h];b;b=b->next_live){assert(b==p.live[h]? !b->prev_free : (b->prev_free && b->prev_free->next_live==b));assert(!b->freed&&msh_buffers::liveBucket(b->off)==h);assert(ls.erase(b)==1);}
         assert(fs.empty()&&ls.empty()&&mask==p.freeMask);
     };
     auto freeOne=[&](unsigned idx){auto off=live[idx];live[idx]=live.back();live.pop_back();auto*b=msh_buffers::lookup(&p,off);assert(b);msh_buffers::release(&p,b,[](Buf*x){delete x;});auto i=std::find_if(ref.begin(),ref.end(),[&](Block b){return b.off==off;});assert(i!=ref.end()&&!i->free);if(i->async)quota+=i->size+64;i->free=true;if(i+1!=ref.end()&&(i+1)->free){i->size+=(i+1)->size;ref.erase(i+1);}if(i!=ref.begin()&&(i-1)->free){(i-1)->size+=i->size;ref.erase(i);}assert(!msh_buffers::lookup(&p,off));};

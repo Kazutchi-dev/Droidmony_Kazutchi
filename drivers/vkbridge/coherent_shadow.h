@@ -49,15 +49,27 @@ inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,b
             guest+=page;gpu+=page;shadow+=page;n-=page;
             continue;
         }
+        // Batch adjacent clean readbacks within this page. Never include
+        // a dirty line in the bulk copy, even for a partial final line.
         size_t left=page;
+        size_t clean=0;
         while(left){
             size_t k=left<64?left:64;
             if(!memcmp(guest,shadow,k)){
-                if(!upload){memcpy(guest,gpu,k);memcpy(shadow,guest,k);}
+                if(!upload)clean+=k;
             }else{
+                if(clean){
+                    memcpy(guest-clean,gpu-clean,clean);
+                    memcpy(shadow-clean,guest-clean,clean);
+                    clean=0;
+                }
                 mergeDirty(guest,gpu,shadow,k,upload);
             }
             guest+=k;gpu+=k;shadow+=k;left-=k;n-=k;
+        }
+        if(clean){
+            memcpy(guest-clean,gpu-clean,clean);
+            memcpy(shadow-clean,guest-clean,clean);
         }
     }
 }
