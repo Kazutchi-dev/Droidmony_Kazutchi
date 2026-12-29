@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <condition_variable>
 #include <vector>
 
 struct CompositorCache {
@@ -20,6 +21,7 @@ struct CompositorCache {
         uint32_t magic,driver,size,checksum;
     };
     std::mutex mutex;
+    std::condition_variable cacheChanged;
     int dir=-1;
     VkDevice device{};
     VkPipelineCache implicit{},archive{};
@@ -110,7 +112,15 @@ struct CompositorCache {
     }
     static void* writer(void*p){
         auto*self=(CompositorCache*)p;
-        for(;;){ sleep(2); self->snapshot(); }
+        for(;;){
+            {
+                std::unique_lock lock(self->mutex);
+                self->cacheChanged.wait(lock,[self]{return self->dirty;});
+            }
+            // Coalesce bursts of pipeline creation and rate-limit retries.
+            sleep(2);
+            self->snapshot();
+        }
     }
     // Called once on device creation, before the handle reaches the peer.
     void start(VkPhysicalDevice physical,VkDevice d,bool background=true){
@@ -153,7 +163,10 @@ struct CompositorCache {
         std::lock_guard g(mutex);
         if(d!=device)return;
         for(size_t j=1;j<tracked.size();j++)if(tracked[j]==c){
-            if(!vkMergePipelineCaches(d,archive,1,&c))dirty=true;
+            if(!vkMergePipelineCaches(d,archive,1,&c)&&!dirty){
+                dirty=true;
+                cacheChanged.notify_one();
+            }
             tracked[j]=tracked.back();tracked.pop_back();break;
         }
     }
@@ -165,7 +178,10 @@ struct CompositorCache {
     void compiled(VkDevice d,VkPipelineCache c){
         if(dir<0)return;
         std::lock_guard g(mutex);
-        if(device==d&&c)dirty=true;
+        if(device==d&&c&&!dirty){
+            dirty=true;
+            cacheChanged.notify_one();
+        }
     }
     void stop(VkDevice d){
         if(dir<0)return;

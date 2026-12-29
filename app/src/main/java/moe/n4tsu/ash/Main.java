@@ -326,6 +326,21 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
             logo(false); show(details); refused = true; monitor.end(); return false;
           }
         }
+        if (androidGpu && "Tensor G5".equalsIgnoreCase(android.os.Build.SOC_MODEL)
+            && getIntent().getBooleanExtra("powervr_dma_probe", false)) {
+          File worker = new File(getApplicationInfo().nativeLibraryDir, "libpixelvk.so");
+          File dmaLog = new File(base, "run/powervr-dma-probe.log");
+          try {
+            java.lang.Process dmaProbe = new ProcessBuilder(worker.getAbsolutePath(), "--powervr-probe-dma")
+                .redirectErrorStream(true).redirectOutput(dmaLog).start();
+            boolean done = dmaProbe.waitFor(8, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) dmaProbe.destroyForcibly();
+            android.util.Log.i("msh", done ? "PowerVR DMA-BUF probe exit " + dmaProbe.exitValue()
+                : "PowerVR DMA-BUF probe timed out");
+          } catch (IOException failure) {
+            android.util.Log.w("msh", "PowerVR DMA-BUF probe unavailable", failure);
+          }
+        }
         // Guest services may start with a freshly constructed environment.
         prepareCache();
         File selection = new File(root, "vendor/etc/msh_pixel_vulkan");

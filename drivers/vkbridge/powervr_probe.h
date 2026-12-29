@@ -77,7 +77,7 @@ static int probe(bool dma=false){
     dc.enabledExtensionCount=enabled.size();dc.ppEnabledExtensionNames=enabled.data();
     VkDevice d=VK_NULL_HANDLE;if(vkCreateDevice(gpu,&dc,nullptr,&d))return 2;
     VkQueue q;vkGetDeviceQueue(d,family,0,&q);
-    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bc.size=4096;bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;bc.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bc.size=4096;bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT|(dma?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0);bc.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     const auto dmaType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
     VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,nullptr,dmaType};
     if(dma){
@@ -121,13 +121,30 @@ static int probe(bool dma=false){
         return 2;
     }
     if(vkBindBufferMemory(d,b,m,0))return 2;
+    void* dmaMapping=nullptr;
+    constexpr uint32_t words=1024, copiedWords=384;
+    if(dma){
+        dmaMapping=mmap(nullptr,4096,PROT_READ|PROT_WRITE,MAP_SHARED,dmaFd,0);
+        if(dmaMapping==MAP_FAILED||!dmaCpuSync(dmaFd,2)){
+            puts("DMA-BUF CPU write access unavailable");return 3;
+        }
+        auto* values=static_cast<uint32_t*>(dmaMapping);
+        for(uint32_t i=0;i<words;++i)values[i]=i<copiedWords?(0x51f0a600u^i):0;
+        if(!dmaCpuSync(dmaFd,6)){
+            puts("DMA-BUF CPU write finalization failed");return 3;
+        }
+    }
     VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pc.queueFamilyIndex=family;
     VkCommandPool pool=VK_NULL_HANDLE;if(vkCreateCommandPool(d,&pc,nullptr,&pool))return 2;
     VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
     VkCommandBuffer cmd=VK_NULL_HANDLE;if(vkAllocateCommandBuffers(d,&ca,&cmd))return 2;
     VkCommandBufferBeginInfo cb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};cb.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if(vkBeginCommandBuffer(cmd,&cb))return 2;
-    vkCmdFillBuffer(cmd,b,0,4096,0x6b75617au);
+    if(dma){
+        VkBufferCopy copy{0,copiedWords*4,copiedWords*4};
+        vkCmdCopyBuffer(cmd,b,b,1,&copy);
+        vkCmdFillBuffer(cmd,b,2*copiedWords*4,(words-2*copiedWords)*4,0x6b75617au);
+    }else vkCmdFillBuffer(cmd,b,0,4096,0x6b75617au);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};mb.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;mb.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&mb,0,nullptr,0,nullptr);
     if(vkEndCommandBuffer(cmd))return 2;
@@ -137,14 +154,18 @@ static int probe(bool dma=false){
     if(vkQueueSubmit(q,1,&si,fence)||vkWaitForFences(d,1,&fence,VK_TRUE,5000000000ull)){puts("GPU submission failed or timed out");return 2;}
     void* data=nullptr;
     if(dma){
-        data=mmap(nullptr,4096,PROT_READ,MAP_SHARED,dmaFd,0);
-        if(data==MAP_FAILED||!dmaCpuSync(dmaFd,1))return 3;
+        data=dmaMapping;
+        if(!dmaCpuSync(dmaFd,1))return 3;
     }else if(vkMapMemory(d,m,0,VK_WHOLE_SIZE,0,&data))return 2;
     if(!dma&&!coherentHost(mp.memoryTypes[type].propertyFlags)){
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=m;range.size=VK_WHOLE_SIZE;
         if(vkInvalidateMappedMemoryRanges(d,1,&range))return 2;
     }
-    bool filled=true;for(unsigned i=0;i<1024;i++)filled&=((uint32_t*)data)[i]==0x6b75617au;
+    bool filled=true;
+    for(uint32_t i=0;i<words;++i){
+        const uint32_t expected=dma&&i<2*copiedWords?(0x51f0a600u^(i%copiedWords)):0x6b75617au;
+        filled&=static_cast<const uint32_t*>(data)[i]==expected;
+    }
     if(dma){
         filled=dmaCpuSync(dmaFd,5)&&filled;
         munmap(data,4096);close(dmaFd);
@@ -153,7 +174,7 @@ static int probe(bool dma=false){
     vkDestroyBuffer(d,b,nullptr);vkFreeMemory(d,m,nullptr);
     printf("GPU fill/readback: %s\n",filled?"PASS":"FAIL");fflush(stdout);
     if(!filled)return 2;
-    if(dma){puts("DMA-BUF buffer GPU fill and shared CPU readback passed");vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);return 0;}
+    if(dma){puts("DMA-BUF CPU write, GPU copy/fill and CPU readback passed");vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);return 0;}
     if(!bridge){puts("BLOCKED: required DMA-BUF or synchronization extensions missing");return 3;}
     bool image=imageProbe(gpu,d,q,family,foreign);
     printf("DMA-BUF image + Android CPU readback: %s\n",image?"PASS":"FAIL");fflush(stdout);
