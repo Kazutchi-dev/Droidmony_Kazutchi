@@ -27,7 +27,7 @@ import java.io.File
         Group(t(R.string.display)) {
             if (!d.pc && Limits.pixelMali) {
                 choice(R.drawable.ic_palette, t(R.string.pixel_backend),
-                    listOf("android" to l.t(R.string.pixel_android_vk), "cpu" to l.t(R.string.pixel_cpu)),
+                    if (BuildConfig.PIXEL_CPU) listOf("android" to l.t(R.string.pixel_android_vk), "cpu" to l.t(R.string.pixel_cpu)) else listOf("android" to l.t(R.string.pixel_android_vk)),
                     s[Settings.PIXEL_BACKEND]) { set(Settings.PIXEL_BACKEND, it) }
                 choice(R.drawable.ic_fullscreen, t(R.string.pixel_resolution),
                     listOf("native" to l.t(R.string.pixel_native), "100" to l.t(R.string.pixel_system),

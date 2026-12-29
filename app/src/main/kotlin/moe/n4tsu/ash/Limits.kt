@@ -43,7 +43,7 @@ object Limits {
     fun openMaker(c: Context) { maker(c)?.let { open(c, it, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me(c))) } }
 
     /** Pixel 9 uses Android Vulkan with a selectable CPU fallback. */
-    val pixelMali = BuildConfig.PIXEL_GRAPHICS && Build.SOC_MODEL.equals("Tensor G4", true) &&
+    val pixelMali = BuildConfig.PIXEL_GRAPHICS && PixelGraphics.supportsSoc(Build.SOC_MODEL) &&
         !java.io.File("/dev/kgsl-3d0").exists()
     val snapdragon = Build.SOC_MANUFACTURER.let { it.equals("QTI", true) || it.equals("Qualcomm", true) } || java.io.File("/dev/kgsl-3d0").exists()
     val kernel: String = android.system.Os.uname().release

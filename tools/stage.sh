@@ -9,9 +9,12 @@ M2=; [ $2 = phone ] || M2='/chip_prod/etc/init/CameraDaemon.cfg /chip_prod/etc/i
 # the drivers (drivers/build.sh); Turnip and OpenGL ES (drivers/mesa/mesa.sh)
 mkdir -p $V/bin $V/lib64/passthrough/indirect $V/lib64/chipsetsdk $V/etc/vulkan/icd.d; cp $O/hdfload $O/msh_zone $O/msh_follow $V/bin/; cp -R $O/vendor/lib64/* $V/lib64/; cp $O/vulkan.tu.so $V/lib64/passthrough/
 if [ "${PIXEL:-0}" = 1 ]; then
-  test -s "$O/vulkan.lvp.so" || { echo "Missing Lavapipe ICD" >&2; exit 1; }
+  if [ "${PIXEL_GPU_ONLY:-0}" != 1 ]; then
+    test -s "$O/vulkan.lvp.so" || { echo "Missing Lavapipe ICD" >&2; exit 1; }
+    cp "$O/vulkan.lvp.so" "$V/lib64/passthrough/"
+  fi
   test -s "$O/vulkan.g4.so" || { echo "Missing Android Vulkan ICD" >&2; exit 1; }
-  cp "$O/vulkan.lvp.so" "$O/vulkan.g4.so" "$V/lib64/passthrough/"
+  cp "$O/vulkan.g4.so" "$V/lib64/passthrough/"
 fi
 for f in $O/gles/*_impl.so $O/gles/libgallium*.so; do cp $f $V/lib64/passthrough/; ln -sf ../passthrough/${f##*/} $V/lib64/chipsetsdk/; done
 printf '{"file_format_version":"1.0","ICD":{"library_path":"/vendor/lib64/passthrough/vulkan.msh.so","api_version":"1.3.231"}}\n' > $V/etc/vulkan/icd.d/vulkan_driver_v2$([ $2 = phone ] && echo 00 || echo 10).json

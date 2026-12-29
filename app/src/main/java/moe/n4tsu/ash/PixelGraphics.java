@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 
 /** Do not start an old display driver after an incomplete in-place update. */
 final class PixelGraphics {
+    static boolean supportsSoc(String soc) { return "Tensor G4".equalsIgnoreCase(soc) || "Tensor G5".equalsIgnoreCase(soc); }
     private static final String[] drivers = {
         "libdisplay_composer_vdi_impl.z.so",
         "passthrough/indirect/libdisplay_buffer_vdi_impl.z.so",
@@ -32,10 +33,15 @@ final class PixelGraphics {
     }
 
     static boolean installed(File root, InputStream manifest) throws IOException {
+        return installed(root, manifest, true);
+    }
+
+    static boolean installed(File root, InputStream manifest, boolean cpu) throws IOException {
         byte[] buf = new byte[131072];
         File vendor = new File(root, "vendor/lib64");
         try (BufferedReader lines = new BufferedReader(new InputStreamReader(manifest, "UTF-8"))) {
             for (String name : drivers) {
+                if (!cpu && name.endsWith("vulkan.lvp.so")) continue;
                 String expected = lines.readLine();
                 if (!matches(new File(vendor, name), expected, buf)) return false;
             }

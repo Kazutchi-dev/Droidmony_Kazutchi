@@ -1,6 +1,7 @@
 plugins { id("com.android.application"); kotlin("plugin.compose") }
 val out = rootDir.resolve("build")
 val pixel = providers.gradleProperty("pixel").orNull == "true"
+val pixelCpu = pixel && providers.gradleProperty("pixelCpu").orNull != "false"
 android {
     namespace = "moe.n4tsu.ash"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -8,6 +9,7 @@ android {
     defaultConfig {
         manifestPlaceholders["appLabel"] = if (pixel) "Droidmony Pixel" else "Droidmony"
         buildConfigField("boolean", "PIXEL_GRAPHICS", pixel.toString())
+        buildConfigField("boolean", "PIXEL_CPU", pixelCpu.toString())
         if (pixel) {
             applicationId = "moe.n4tsu.ash.pixel"
             versionNameSuffix = "-pixel"

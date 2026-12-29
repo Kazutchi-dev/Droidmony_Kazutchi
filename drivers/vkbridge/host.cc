@@ -17,6 +17,7 @@
 #define WARN(...) __android_log_print(ANDROID_LOG_WARN,"PixelVk",__VA_ARGS__)
 #include "cache.h"
 #include "handles.h"
+#include "powervr_policy.h"
 static CompositorCache cache;
 static bool extension(const char*,bool);
 
@@ -64,8 +65,10 @@ struct Allocation {
     uint32_t type=0;
     void*gpu=nullptr;
     std::unique_ptr<Pages> pages;
-    bool direct() const {return type==cached||type==coherent;}
-    bool automatic() const {return type==coherent||type==0;}
+    bool nativeMemory=false;
+    uint32_t flags=0;
+    bool direct() const {return !nativeMemory&&(type==cached||type==coherent);}
+    bool automatic() const {return nativeMemory?msh_pvr::coherentHost(flags):type==coherent||type==0;}
     void copy(bool upload,VkDeviceSize start=0,VkDeviceSize bytes=VK_WHOLE_SIZE){
         if(direct()||!gpu||!pages||start>=offset+length)return;
         auto end=bytes>size-start?size:start+bytes;
@@ -78,6 +81,10 @@ struct Allocation {
 };
 static std::mutex memoryLock;
 static std::unordered_map<VkDeviceMemory,Allocation> allocations;
+// PowerVR uses native Vulkan allocations plus shared staging pages, not G715 synthetic types.
+static std::unordered_map<VkDevice,VkPhysicalDeviceMemoryProperties> nativeMemoryTypes;
+static bool isPowerVR(VkPhysicalDevice p){ VkPhysicalDeviceProperties props{}; vkGetPhysicalDeviceProperties(p,&props); return msh_pvr::isVendor(props.vendorID); }
+static bool nativeDevice(VkDevice d){ std::lock_guard guard(memoryLock); return nativeMemoryTypes.find(d)!=nativeMemoryTypes.end(); }
 
 #if PIXEL_VK_STATS
 // Optional performance diagnostics. Timings, counts and API names only.
@@ -333,7 +340,7 @@ struct Wire:Cursor {
         // A readback can be mapped *after* its completion semaphore. It
         // was not visible to sync() at wait time. Invalidate before exposing
         // the first byte to the guest, including untouched padding pages.
-        if(a.type==coherent){
+        if(!a.nativeMemory&&a.type==coherent){
             VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
             range.memory=mem;range.offset=off;range.size=size;
             vkInvalidateMappedMemoryRanges(d,1,&range);
@@ -346,7 +353,7 @@ struct Wire:Cursor {
         auto it=allocations.find(mem);
         if(it==allocations.end())return;
         auto&a=it->second;
-        if(a.type==coherent&&a.gpu){
+        if(!a.nativeMemory&&a.type==coherent&&a.gpu){
             VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
             range.memory=mem;range.offset=a.offset;range.size=a.length;
             vkFlushMappedMemoryRanges(a.device,1,&range);
@@ -410,8 +417,8 @@ static void adjust(VkPhysicalDeviceMemoryProperties&p){
     p.memoryTypes[coherent]=p.memoryTypes[0];
     p.memoryTypeCount=coherent+1;
 }
-static void after(Wire&,AGetPhysicalDeviceMemoryProperties&a,int64_t){adjust(*a.pMemoryProperties);}
-static void after(Wire&,AGetPhysicalDeviceMemoryProperties2&a,int64_t){adjust(a.pMemoryProperties->memoryProperties);}
+static void after(Wire&,AGetPhysicalDeviceMemoryProperties&a,int64_t r){if(!r&&!isPowerVR(a.physicalDevice))adjust(*a.pMemoryProperties);}
+static void after(Wire&,AGetPhysicalDeviceMemoryProperties2&a,int64_t r){if(!r&&!isPowerVR(a.physicalDevice))adjust(a.pMemoryProperties->memoryProperties);}
 static void before(Wire&w,ACreateDevice&a){
     VkPhysicalDeviceMemoryProperties p{};
     vkGetPhysicalDeviceMemoryProperties(a.physicalDevice,&p);
@@ -420,8 +427,9 @@ static void before(Wire&w,ACreateDevice&a){
     vkGetPhysicalDeviceProperties2(a.physicalDevice,&p2);
     LOG("physical device %s %u types host alignment %llu",p2.properties.deviceName,
         p.memoryTypeCount,(unsigned long long)hp.minImportedHostPointerAlignment);
-    if(p.memoryTypeCount!=cached||!hp.minImportedHostPointerAlignment||hp.minImportedHostPointerAlignment>4096||
-       p.memoryTypes[nativeCached].propertyFlags!=11||p.memoryTypes[0].propertyFlags!=7){
+    bool native=msh_pvr::isVendor(p2.properties.vendorID);
+    if(!native&&(p.memoryTypeCount!=cached||!hp.minImportedHostPointerAlignment||hp.minImportedHostPointerAlignment>4096||
+       p.memoryTypes[nativeCached].propertyFlags!=11||p.memoryTypes[0].propertyFlags!=7)){
         w.ok=false;return;
     }
     auto*c=const_cast<VkDeviceCreateInfo*>(a.pCreateInfo);
@@ -432,12 +440,20 @@ static void before(Wire&w,ACreateDevice&a){
         }
         w.enabled.push_back(name);
     }
-    w.enabled.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    if(!native) w.enabled.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    else LOG("PowerVR: native memory types and mapped staging; no external host pointer import");
     c->enabledExtensionCount=w.enabled.size();
     c->ppEnabledExtensionNames=w.enabled.data();
 }
 static void after(Wire&,ACreateDevice&a,int64_t r){
-    if(!r&&a.pDevice&&*a.pDevice)cache.start(a.physicalDevice,*a.pDevice);
+    if(!r&&a.pDevice&&*a.pDevice){
+        if(isPowerVR(a.physicalDevice)){
+            VkPhysicalDeviceMemoryProperties p{};
+            vkGetPhysicalDeviceMemoryProperties(a.physicalDevice,&p);
+            std::lock_guard guard(memoryLock);nativeMemoryTypes.emplace(*a.pDevice,p);
+        }
+        cache.start(a.physicalDevice,*a.pDevice);
+    }
 }
 static void before(Wire&,ADestroyDevice&a){cache.stop(a.device);}
 static void after(Wire&,ACreatePipelineCache&a,int64_t r){
@@ -464,12 +480,13 @@ static bool external(const VkBufferCreateInfo*p){
         if(q->sType==VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO)return true;
     return false;
 }
-static void hostTypes(VkMemoryRequirements&r){
+static void hostTypes(VkDevice d,VkMemoryRequirements&r){
+    if(nativeDevice(d))return;
     if(r.memoryTypeBits&(1u<<nativeCached))
         r.memoryTypeBits=(1u<<cached)|(1u<<coherent);
 }
 static void addHost(Wire&w,const VkBufferCreateInfo*info){
-    if(external(info))return;
+    if(nativeDevice(w.device)||external(info))return;
     auto*c=const_cast<VkBufferCreateInfo*>(info);
     w.hostBuffer={VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,c->pNext,
                   VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
@@ -484,10 +501,11 @@ static void after(Wire&w,ACreateBuffer&a,int64_t result){
     auto& out=exchangeAt(w.shared).requirements;
     out.kind=RequirementResult::None;
     if(result||!a.pBuffer||!*a.pBuffer||!a.pCreateInfo||a.pCreateInfo->flags||
-       a.pCreateInfo->pNext!=&w.hostBuffer||w.hostBuffer.pNext)return;
+       (nativeDevice(a.device)?a.pCreateInfo->pNext!=nullptr:
+        (a.pCreateInfo->pNext!=&w.hostBuffer||w.hostBuffer.pNext)))return;
     VkMemoryRequirements m{};
     vkGetBufferMemoryRequirements(a.device,*a.pBuffer,&m);
-    hostTypes(m);
+    hostTypes(a.device,m);
     out={m.size,m.alignment,m.memoryTypeBits,RequirementResult::Buffer};
 }
 static void after(Wire&w,ACreateImage&a,int64_t result){
@@ -498,14 +516,22 @@ static void after(Wire&w,ACreateImage&a,int64_t result){
     vkGetImageMemoryRequirements(a.device,*a.pImage,&m);
     out={m.size,m.alignment,m.memoryTypeBits,RequirementResult::Image};
 }
-static void after(Wire&,AGetDeviceBufferMemoryRequirements&a,int64_t){hostTypes(a.pMemoryRequirements->memoryRequirements);}
-static void after(Wire&,AGetBufferMemoryRequirements&a,int64_t){hostTypes(*a.pMemoryRequirements);}
-static void after(Wire&,AGetBufferMemoryRequirements2&a,int64_t){hostTypes(a.pMemoryRequirements->memoryRequirements);}
+static void after(Wire&,AGetDeviceBufferMemoryRequirements&a,int64_t){hostTypes(a.device,a.pMemoryRequirements->memoryRequirements);}
+static void after(Wire&,AGetBufferMemoryRequirements&a,int64_t){hostTypes(a.device,*a.pMemoryRequirements);}
+static void after(Wire&,AGetBufferMemoryRequirements2&a,int64_t){hostTypes(a.device,a.pMemoryRequirements->memoryRequirements);}
 
 static void before(Wire&w,AAllocateMemory&a){
     auto*c=const_cast<VkMemoryAllocateInfo*>(a.pAllocateInfo);
     auto&v=w.created;
     v=Allocation{};v.size=c->allocationSize;v.type=c->memoryTypeIndex;v.device=w.device;
+    {
+        std::lock_guard guard(memoryLock);
+        auto it=nativeMemoryTypes.find(w.device);
+        if(it!=nativeMemoryTypes.end()){
+            if(v.type>=it->second.memoryTypeCount){w.ok=false;return;}
+            v.nativeMemory=true;v.flags=it->second.memoryTypes[v.type].propertyFlags;
+        }
+    }
     if(!v.direct())return;
     v.pages=std::make_unique<Pages>();
     if(!v.size||v.size>(2ull<<30)||!v.pages->make((v.size+4095)&~4095ull)){
@@ -565,6 +591,7 @@ static void after(Wire&w,ADestroyDevice&,int64_t){
     ++dispatchGeneration;
     dropChildren(K_Unknown,0,w.device,w.instance);
     std::lock_guard guard(memoryLock);
+    nativeMemoryTypes.erase(w.device);
     for(auto it=allocations.begin();it!=allocations.end();){
         if(it->second.device==w.device)it=allocations.erase(it);else ++it;
     }

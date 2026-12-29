@@ -5,9 +5,9 @@ if [ "$1" = all ]; then sh runtime/build.sh; sh drivers/build.sh; sh native/buil
 need "Turnip, drivers/mesa/mesa.sh" build/vulkan.tu.so; need "the security chip, chip/build.sh" build/chip/libhuks_ca_hdi.z.so; need "the runtime, build.sh all" build/msh
 # Android takes a new build only with the key of the one before; with another it wants the app removed first, and every container's data with it. Keep the key.
 # DROIDMONY_KEY, DROIDMONY_KEY_ALIAS and the passphrase in the file DROIDMONY_KEY_PASS_FILE (or in DROIDMONY_KEY_PASS) name the real one; without them, and for VARIANT=debug, it is build/debug.jks, made here
-PIXEL=${PIXEL:-0}; export PIXEL
+PIXEL=${PIXEL:-0}; PIXEL_GPU_ONLY=${PIXEL_GPU_ONLY:-0}; export PIXEL PIXEL_GPU_ONLY
 case "$PIXEL" in 0) ;; 1)
-  need "Lavapipe, see docs/pixel.md" build/vulkan.lvp.so
+  [ "$PIXEL_GPU_ONLY" = 1 ] || need "Lavapipe, see docs/pixel.md" build/vulkan.lvp.so
   if [ "${1:-}" = all ]; then sh drivers/vkbridge/build.sh; fi
   need "the Vulkan bridge, sh drivers/vkbridge/build.sh" build/vulkan.g4.so
   need "the Android Vulkan worker" build/lib/libpixelvk.so
@@ -23,4 +23,4 @@ J=build/jni/arm64-v8a; mkdir -p $J build/assets; sh tools/pack.sh build/assets/m
 done
 if [ "$PIXEL" != 1 ]; then rm -f "$J/libpixelvk.so" "$J/libpixelspawn.so"; fi
 rm -rf build/gradle/app/outputs/apk build/gradle/app/intermediates/incremental/package$T # Gradle otherwise puts changed parts into the old file and leaves holes of many megabytes
-./gradlew --console=plain -q -Ppixel=$([ "$PIXEL" = 1 ] && echo true || echo false) :shared:jvmTest :app:assemble$T; cp build/gradle/app/outputs/apk/$V/app-$V.apk build/droidmony.apk; ls -la build/droidmony.apk
+./gradlew --console=plain -q -Ppixel=$([ "$PIXEL" = 1 ] && echo true || echo false) -PpixelCpu=$([ "$PIXEL_GPU_ONLY" = 1 ] && echo false || echo true) :shared:jvmTest :app:assemble$T; cp build/gradle/app/outputs/apk/$V/app-$V.apk build/droidmony.apk; ls -la build/droidmony.apk

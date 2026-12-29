@@ -7,10 +7,12 @@ cp build/libmsh_recovery.so $X/recovery/lib64/; cp build/msh.entry $X/numbers/en
 # Keep this outside the guest tree. Order matches PixelGraphics.java.
 if [ "${PIXEL:-0}" = 1 ]; then
   (cd "$X" && python3 - <<'PY'
-import hashlib
+import hashlib, os
 for path in ('libdisplay_composer_vdi_impl.z.so',
              'passthrough/indirect/libdisplay_buffer_vdi_impl.z.so',
              'passthrough/vulkan.msh.so', 'passthrough/vulkan.lvp.so', 'passthrough/vulkan.g4.so'):
+    if os.environ.get('PIXEL_GPU_ONLY') == '1' and path.endswith('vulkan.lvp.so'):
+        continue
     path = 'root/vendor/lib64/' + path
     h = hashlib.sha256()
     with open(path, 'rb') as f:

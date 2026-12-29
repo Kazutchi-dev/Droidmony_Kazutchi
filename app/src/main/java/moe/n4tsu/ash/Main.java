@@ -48,7 +48,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     // Android's way back would end the app and HarmonyOS with it: it goes to HarmonyOS
     if (android.os.Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> { if (refused) finishAndRemoveTask(); else if (rec == null || !rec.back()) key(158); });
     pc = conf.getPc();
-    androidGpu = pixelBuild && "Tensor G4".equalsIgnoreCase(android.os.Build.SOC_MODEL)
+    androidGpu = pixelBuild && PixelGraphics.supportsSoc(android.os.Build.SOC_MODEL)
         && "android".equals(conf.get(droidmony.Settings.PIXEL_BACKEND));
     int preferred = 0;
     if (pixelBuild && !pc) {
@@ -225,7 +225,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
       String engine = conf.get(droidmony.Settings.PIXEL_ENGINE);
       boolean blur = conf.on(droidmony.Settings.PIXEL_BLUR);
       extra = PixelPanel.parameters(engine, blur, extra);
-      android.util.Log.i("msh", "Pixel " + (androidGpu ? "Mali" : "CPU") + " panel=" + panel.width + "x" + panel.height + " engine=" + engine + " blur=" + blur);
+      android.util.Log.i("msh", "Pixel " + (androidGpu ? "Android Vulkan" : "CPU") + " panel=" + panel.width + "x" + panel.height + " engine=" + engine + " blur=" + blur);
     }
     String bs = "/sys_prod/variant/region_comm/china/resource/media/audio/animationsounds/bootSound.ogg"; int hdr = conf.on("hdr") && android.os.Build.VERSION.SDK_INT >= 34 ? 1 : 0; if (new File(root, "sys_prod/etc/param").isDirectory()) put(new File(root, "sys_prod/etc/param/msh.para"), "const.bootanimation.bootsound=15\npersist.graphic.bootsound.enabled=1\n" + (pc ? "" : "const.sys.radio.vendorlib.path=/vendor/lib64/libmsh_ril.z.so\n") + "const.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=" + hdr + "\npersist.sys.graphic.hdrvideo.enabled=" + hdr + "\n" + extra);
     f = new File(root, "sys_prod/etc/bootanimation/bootanimation_custom_config.json"); if (f.exists() && new File(root + bs).exists()) java.nio.file.Files.write(f.toPath(), new String(java.nio.file.Files.readAllBytes(f.toPath())).replaceAll("(\"cust.bootanimation.sounds\"\\s*:\\s*\")\"", "$1" + bs + "\"").getBytes());
@@ -297,8 +297,12 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     final Set<String> previous = pixelBuild ? new HashSet<>(Arrays.asList(graphicsFaults(root))) : Collections.emptySet();
     if (init == null || !init.isAlive()) { wipe(new File(root, "dev/unix")); wipe(new File(root, "dev/__parameters__")); dirs(); answered.await(2, java.util.concurrent.TimeUnit.MINUTES); if (pc) { sized.await(10, java.util.concurrent.TimeUnit.SECONDS); if (width == 0) { show("The screen did not turn on its side."); return false; } } String app = Installer.INSTANCE.version(this).split(" ")[0]; Refusal no = Installer.before(this, id, conf, (of, p, n, all, whole) -> h.post(() -> report.progress(of, app, p, n, all, whole))); if (no != null) { refused = true; h.post(() -> { report.refuse(name(), no); monitor.end(); }); return false; } h.post(report::hide);
       if (pixelBuild) {
+        if (!BuildConfig.PIXEL_CPU && !androidGpu) {
+          show("This experimental build requires Android Vulkan on Tensor G4 or G5.");
+          refused = true; monitor.end(); return false;
+        }
         boolean current;
-        try { current = PixelGraphics.installed(root, getAssets().open("msh.bin.pixel")); }
+        try { current = PixelGraphics.installed(root, getAssets().open("msh.bin.pixel"), BuildConfig.PIXEL_CPU); }
         catch (IOException ex) { current = false; }
         if (!current) {
           android.util.Log.e("msh", "Pixel: refusing to load unverified graphics drivers");
@@ -324,7 +328,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     int few = 0, dark = 0; boolean drawn = false; for (int k = 0; mine(me); k++) {
       if (pixelBuild) {
         if ((k < 240 && k % 15 == 0) || (!drawn && frames() > 0))
-          android.util.Log.i("msh", "Pixel " + (androidGpu ? "Mali" : "CPU") + " frames=" + frames());
+          android.util.Log.i("msh", "Pixel " + (androidGpu ? "Android Vulkan" : "CPU") + " frames=" + frames());
         if (!drawn || k < 180) for (String name : graphicsFaults(root)) {
           if (!previous.contains(name)) {
             android.util.Log.e("msh", "Pixel: display service failed during startup");
