@@ -2,6 +2,7 @@
 #pragma once
 #include "rt.h"
 #include "kv_retry.h"
+#include "buffer_pool.h"
 #define ARENA 0x2100000000ul
 struct Lock{ u32 w; };                                   // holds the tid of the owner; bit 31: somebody waits
 void lock(Lock&l); void unlock(Lock&l);
@@ -13,14 +14,14 @@ struct Q{ Work h; bool empty(){ return h.n==&h; } void init(){ h.n=h.p=&h; } };
 static inline void qadd(Q&q,Work*w){ w->p=q.h.p; w->n=&q.h; q.h.p->n=w; q.h.p=w; }
 static inline void qdel(Work*w){ if(!w->n)return; w->n->p=w->p; w->p->n=w->n; w->n=w->p=0; }
 struct Proc; struct Thread; struct Txn; struct Node;
-struct Buf{ Buf*n,*p; u64 off,size,dsz,osz; bool freed,async; Txn*t; Node*node; Buf*next_free; };   // neighbours in address order
+struct Buf{ Buf*n,*p; u64 off,size,dsz,osz; bool freed,async; Txn*t; Node*node; Buf*next_free,*prev_free,*next_live; };   // neighbours in address order
 struct Death{ Work w; u64 cookie; Death*next; bool sent,late,orphan; };   // sent: told, and "understood" has not come yet; late: given up meanwhile, to be confirmed after that; orphan: its reference is gone
 struct Ref{ Work w0; Proc*p; Node*node; u32 h; int strong,weak; Death*death; Ref*nh,*nn,*pn; };         // chains: by handle, by node (hash), all refs of the node
 struct Node{ Work w; Proc*p; u64 ptr,cookie; int strong,weak,lstrong; bool told,pend,toldw,pendw,async_busy,fds,secctx,queued; Q async; Ref*refs; Node*nx; };
 struct Txn{ Work w; Thread*from; Txn*fparent; Proc*to; Thread*tot; Txn*tparent; Buf*b; Node*node; u32 code,flags,euid,pid,rpid; u64 token,ftoken,sec; int nfd; bool reply,need; Txn*next; };
 struct Thread{ Work wq; Proc*p; u64 tp; u32 ev; u32 looper; Q todo; Txn*stack; bool waiting,procwork,deferred; Work done; u32 ndone; u32 err; u32 pad; u64 token,ftoken; u32 rpid; u32 otid; u64 otoken,oftoken; Thread*nx; KvRetry retry; };   // token: of the caller being served; otoken: this thread's own, if it has set one
 
-struct Proc{ u32 pid; int ctx; bool used,dead; u32 euid; u64 ubase,size; u64 cap; Q todo; Work waiting; int nwait,maxth,started,requested; Buf*bufs; Thread*th[64]; u32 nexth; u32 pins; char label[96]; int idx; u64 freeasync; Death*told; };
+struct Proc{ u32 pid; int ctx; bool used,dead; u32 euid; u64 ubase,size; u64 cap; Q todo; Work waiting; int nwait,maxth,started,requested; Buf*bufs; Thread*th[64]; u32 nexth; u32 pins; char label[96]; int idx; u64 freeasync; Death*told; u32 freeMask; Buf*freebins[msh_buffers::bins],*live[msh_buffers::buckets]; };
 struct Perm{ u32 token; u32 bits[64]; Perm*nx; };
 struct Exec{ u32 pid; bool ns; Ids ids; };
 struct Net{ u32 ids,up,addr,link; u64 l[256]; };                        // the pretended interfaces, a bit each: switched on, has its address, logged in; and who listens (net.cc)
