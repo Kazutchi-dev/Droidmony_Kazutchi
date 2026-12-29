@@ -39,7 +39,7 @@ static bool put(int s,const DMsg&m,size_t n,int fd,int how=0x4000){ iovec v={(vo
 static int get(int s,DMsg&m,int*fds,int cap){ iovec v={&m,sizeof m}; alignas(8) u8 c[128]; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; h.control=c; h.controllen=sizeof c; ssize_t r=recvmsg(s,&h,0x40000000); if(r<(ssize_t)D_HEAD)return -1; int n=0; if(h.controllen>=16){ u64 len; memcpy(&len,c,8); int k=(int)(len-16)/4; for(int i=0;i<k;i++){ int f; memcpy(&f,c+16+4*i,4); if(n<cap)fds[n++]=f; else close(f); } } return n; }
 // ---- the screen ----
 static SC*root,*sc[D_MAXL]; static u64 onsc[D_MAXL]; static bool shown[D_MAXL]; static Lk sl; static int W,H,HZ=120,DPI=400; static int comp=-1; static u64 display_epoch,frames; static bool visible; static Lk cl;
-static void tell(u32 type,u64 seq,u64 epoch=0){ cl.lock(); if(comp>=0&&(type==D_VSYNC||epoch==display_epoch)){ DMsg m; memset(&m,0,D_HEAD); m.type=type; m.seq=seq; put(comp,m,D_HEAD,-1,type==D_VSYNC?0x4040:0x4000); } cl.unlock(); } // a beat that finds no room is dropped, nothing may wait behind it
+static void tell(u32 type,u64 seq,u64 epoch=0,u32 hz=0){ cl.lock(); if(comp>=0&&(type==D_VSYNC||epoch==display_epoch)){ DMsg m; memset(&m,0,D_HEAD); m.type=type; m.seq=seq; m.hz=(int)hz; put(comp,m,D_HEAD,-1,type==D_VSYNC?0x4040:0x4000); } cl.unlock(); } // a beat that finds no room is dropped, nothing may wait behind it
 // What the panel shows (its layers with their buffers) can be held, to make a small picture of it: when HarmonyOS' screen is left, sent to sleep or switched off. Nothing of it runs for each picture but the copy of the list.
 // Android 14 on: a picture whose white is brighter than an ordinary white
 static void(*bright)(Tx*,SC*,float,float); static void(*space)(Tx*,SC*,int); static float over[D_MAXL];
@@ -96,7 +96,7 @@ static void complete(void*p,Stats*st){
 }
 // Every picture gets a refresh of the panel of its own. Given to Android as soon as they were finished, a fifth of the pictures of a fluent movement came in pairs for the
 // same refresh: Android dropped the first of the two and the next refresh had none.
-static u64 beat_at,beat_len=8333333,slot,refresh_period;
+static u64 beat_at,beat_len=8333333,slot,refresh_period,surface_generation;
 static msh_display::DisplayQueue displayQueue;
 static void refresh_changed(i64_ ns,void*){
 #if PIXEL_PRESENT_TRACE
@@ -105,14 +105,17 @@ static void refresh_changed(i64_ ns,void*){
   if(ns>0)__atomic_store_n(&refresh_period,u64(ns),__ATOMIC_RELEASE);
 }
 static u64 next_slot(bool queued){
+  sl.lock();
   timespec x; clock_gettime(1,&x);
   u64 now=(u64)x.s*1000000000+(u64)x.n;
   u64 b=__atomic_load_n(&beat_at,__ATOMIC_ACQUIRE),l=__atomic_load_n(&beat_len,__ATOMIC_RELAXED);
   u64 active=__atomic_load_n(&refresh_period,__ATOMIC_ACQUIRE);
   auto s=msh_display::schedule(now,b,l,slot,HZ,queued,active);
-  if(s.wait>=1000)usleep((u32)(s.wait/1000));
   slot=s.target;
-  return displayQueue.requested(s.desired);
+  u64 desired=s.desired;
+  sl.unlock();
+  if(s.wait>=1000)usleep((u32)(s.wait/1000));
+  return desired;
 }
 // The picture goes to Android only when the GPU has finished it: with the fence alone the panel showed pictures that were still being drawn (flicker that no recording shows).
 #if PIXEL_FRAME_CHECK
@@ -157,6 +160,9 @@ static void show(DMsg&m,int*fds,int nf,u64 epoch,bool strict,DTimeline*timeline)
   }
   int rate=__atomic_load_n(&pace,__ATOMIC_ACQUIRE);
   if(rate&&rate*2<=HZ){ static u64 before; timespec x; clock_gettime(1,&x); u64 at=(u64)x.s*1000000000+(u64)x.n,next=before+1000000000/(u32)rate; if(next>at&&next-at<100000000){ usleep((u32)((next-at)/1000)); at=next; } before=at; } // small, in the app's pages: HarmonyOS waits with the next picture until this one was taken
+  // Pacing must not block surface replacement or teardown on this lock.
+  u64 generation=__atomic_load_n(&surface_generation,__ATOMIC_ACQUIRE);
+  u64 desired=next_slot(timeline!=nullptr);
   sl.lock(); if(!visible||!root){ sl.unlock(); for(int i=0;i<nf;i++)close(fds[i]);
     bool ok=!timeline||timeline->release(timeline,m.seq,true);
     tell(ok?D_DONE:D_FAILED,m.seq,epoch); return; }
@@ -178,7 +184,9 @@ static void show(DMsg&m,int*fds,int nf,u64 epoch,bool strict,DTimeline*timeline)
   for(int i=0;i<D_MAXL;i++)if(!used[i]&&shown[i]){ ASurfaceTransaction_setVisibility(t,sc[i],0); ASurfaceTransaction_setBuffer(t,sc[i],nullptr,-1); f->l[f->n].s=sc[i]; f->l[f->n++].old=onsc[i]; onsc[i]=0; shown[i]=false; }
   // A replacement Surface may be installed before Android calls complete().
   for(int i=0;i<f->n;i++)ASurfaceControl_acquire(f->l[i].s);
-  if(u64 at=next_slot(timeline!=nullptr))ASurfaceTransaction_setDesiredPresentTime(t,(long)at); ASurfaceTransaction_setOnComplete(t,f,complete); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t);
+  if(generation!=surface_generation)desired=0;
+  else desired=displayQueue.requested(desired);
+  if(desired)ASurfaceTransaction_setDesiredPresentTime(t,(long)desired); ASurfaceTransaction_setOnComplete(t,f,complete); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t);
 #if PIXEL_FRAME_CHECK
   // Inspect the new layer after submit. The display lock keeps this
   // buffer pinned until we are done. The GPU has finished its writes.
@@ -196,11 +204,12 @@ static void beat(u64 t,void*c){
   __atomic_store_n(&beat_at,t,__ATOMIC_RELEASE);
   static u32 turn;
   if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE))return;
-  u64 period=__atomic_load_n(&beat_len,__ATOMIC_RELAXED);
+  u64 period=__atomic_load_n(&refresh_period,__ATOMIC_ACQUIRE);
+  if(period<4000000||period>25000000)period=__atomic_load_n(&beat_len,__ATOMIC_RELAXED);
   u32 per=(u32)((1000000000+period/2)/period);
   u32 rate=(u32)__atomic_load_n(&pace,__ATOMIC_RELAXED);
   u32 every=rate&&per>rate?per/rate:1;
-  if(++turn%every==0)tell(D_VSYNC,t);
+  if(++turn%every==0)tell(D_VSYNC,t,0,per);
 }
 // Hardly any work, but the picture waits for it: like Android's own display threads (nice -8)
 static void quick(){ syscall(140,0,0,-8); }
@@ -292,7 +301,7 @@ J long Java_moe_n4tsu_ash_Main_latched(void*,void*){
   u64 n=__atomic_load_n(&latched,__ATOMIC_RELAXED);
   return (long)(n?n:__atomic_load_n(&frames,__ATOMIC_RELAXED));
 }
-J void Java_moe_n4tsu_ash_Main_surface(void*env,void*,void*surface,int w,int h,int hz,int dpi,int outputW,int outputH){ sl.lock(); __atomic_store_n(&visible,false,__ATOMIC_RELEASE); slot=0; if(root){ Tx*t=ASurfaceTransaction_create(); ASurfaceTransaction_reparent(t,root,nullptr); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); for(int i=0;i<D_MAXL;i++){ ASurfaceControl_release(sc[i]); sc[i]=nullptr; if(onsc[i])buf_drop(onsc[i],1,false); onsc[i]=0; shown[i]=false; over[i]=0; } ASurfaceControl_release(root); root=nullptr; } if(surface){ Win*n=ANativeWindow_fromSurface(env,surface); root=ASurfaceControl_createFromWindow(n,"msh");
+J void Java_moe_n4tsu_ash_Main_surface(void*env,void*,void*surface,int w,int h,int hz,int dpi,int outputW,int outputH){ sl.lock(); __atomic_add_fetch(&surface_generation,1,__ATOMIC_RELEASE); __atomic_store_n(&visible,false,__ATOMIC_RELEASE); slot=0; if(root){ Tx*t=ASurfaceTransaction_create(); ASurfaceTransaction_reparent(t,root,nullptr); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); for(int i=0;i<D_MAXL;i++){ ASurfaceControl_release(sc[i]); sc[i]=nullptr; if(onsc[i])buf_drop(onsc[i],1,false); onsc[i]=0; shown[i]=false; over[i]=0; } ASurfaceControl_release(root); root=nullptr; } if(surface){ Win*n=ANativeWindow_fromSurface(env,surface); root=ASurfaceControl_createFromWindow(n,"msh");
     // Scale the common parent, so adjacent layers keep the same boundary.
     // Retain native (= guest) dimensions for snapshots and the mini preview.
     if(root&&w>0&&h>0&&outputW>0&&outputH>0&&(w!=outputW||h!=outputH)){

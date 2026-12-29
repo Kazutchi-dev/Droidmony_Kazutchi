@@ -17,9 +17,12 @@ class Monitor(private val c: Context, private val id: String, private val frames
     @Volatile var overlay = false
     /** Set by the runtime's side: files are being prepared, HarmonyOS runs, it is switching off. */
     @Volatile var phase = Stage.PREPARE
-        set(v) { if (v == Stage.PREPARE || v == Stage.RECOVERY) { since = SystemClock.elapsedRealtime(); took.clear(); done = false; asked = 0 }; field = v }
+        set(v) { if (v == Stage.PREPARE || v == Stage.RECOVERY) { since = SystemClock.elapsedRealtime(); took.clear(); done = false; asked = 0; bootEpoch++; bootFailures = 0; lastBootScan = 0 }; field = v }
     private var since = SystemClock.elapsedRealtime(); private val took = java.util.concurrent.ConcurrentHashMap<Stage, Long>()
     @Volatile private var done = false; private var asked = 0L; @Volatile private var over = false
+    @Volatile private var bootEpoch = 0L; @Volatile private var checkingBoot = false
+    @Volatile private var bootFailures = 0; private var lastBootScan = 0L
+    private var bootNames = emptyList<String>()
 
     private val known = HashMap<String, String>()
     private var ticks = emptyMap<Int, Long>(); private var ticksAt = 0L; private var memory = 0L; private var memoryAt = 0L; private var last = Meter.Sample(); private var drawn = 0L; private var drawnAt = 0L; private var rx = 0L; private var tx = 0L; private var netAt = 0L; private var said = ""; private var slept = false
@@ -39,11 +42,24 @@ class Monitor(private val c: Context, private val id: String, private val frames
     private fun round() {
         val now = SystemClock.elapsedRealtime(); val seen = overlay || now0() - File(run, "watch").lastModified() < 5000
         val pids = ArrayList<Int>(); var stage = phase; val starting = stage == Stage.INIT && !done; val names = ArrayList<String>()
-        if (seen || starting) { val there = (File("/proc").list() ?: emptyArray()).filter { it[0].isDigit() }; if (starting) known.clear() else known.keys.retainAll(there.toHashSet()) // while it starts, programs still change into others; afterwards each is looked at once
-            for (p in there) { val w = known.getOrPut(p) { Store.read(File("/proc/$p/cmdline")).let { if (it.startsWith("msh\u0000")) it.split('\u0000').getOrNull(2)?.substringAfterLast('/') ?: "" else NONE } }; if (w == NONE) continue; pids += p.toInt(); if (starting && w.isNotEmpty()) names += w } }
+        if (seen || starting && now - lastBootScan >= 2000) { if (starting) lastBootScan = now; val there = (File("/proc").list() ?: emptyArray()).filter { it.isNotEmpty() && it[0].isDigit() }; if (starting) known.clear() else known.keys.retainAll(there.toHashSet()) // process names can change during startup
+            for (p in there) { val w = known.getOrPut(p) { Store.read(File("/proc/$p/cmdline")).let { if (it.startsWith("msh\u0000")) it.split('\u0000').getOrNull(2)?.substringAfterLast('/') ?: "" else NONE } }; if (w == NONE) continue; pids += p.toInt(); if (starting && w.isNotEmpty()) names += w }
+            if (starting) bootNames = names.toList()
+        }
         if (stage == Stage.INIT) { // phase INIT stands for "HarmonyOS has been started": how far it is, its programs tell
-            stage = if (recovery()) Stage.RECOVERY else Stage.of(names, frames() > 0, done)
-            if (!done && frames() > 0 && now - asked > 2500) { asked = now; Thread { if (Store.shell(c, id, "param get bootevent.boot.completed", 5).text.trim() == "true") done = true }.start() }
+            stage = if (recovery()) Stage.RECOVERY else Stage.of(bootNames, frames() > 0, done)
+            if (!done && !checkingBoot && frames() > 0 && now - asked > (2500L shl bootFailures.coerceAtMost(3))) {
+                asked = now; checkingBoot = true
+                val epoch = bootEpoch
+                Thread({
+                    try {
+                        val complete = Store.shell(c, id, "param get bootevent.boot.completed", 5).text.trim() == "true"
+                        if (epoch == bootEpoch && !over) {
+                            if (complete) done = true else bootFailures = (bootFailures + 1).coerceAtMost(3)
+                        }
+                    } finally { checkingBoot = false }
+                }, "boot-status").apply { isDaemon = true; priority = MIN_PRIORITY; start() }
+            }
         }
         if (BuildConfig.PIXEL_GRAPHICS && lastStage != stage) {
             lastStage = stage

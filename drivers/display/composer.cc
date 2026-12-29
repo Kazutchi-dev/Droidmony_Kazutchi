@@ -17,6 +17,7 @@ struct Layer { bool used,wanted_client,told; int type; Rect dst,crop; u32 z; int
 enum { MAXL=12 }; struct Frame { NB nb; int fence; u64 seq; u32 n; PL l[MAXL]; int fences[MAXL]; float over[MAXL]; }; // over: disp.h
 typedef void(*vblank_t)(u32,u64,void*); typedef void(*hot_t)(u32,bool,void*); typedef void(*mode_t_)(u32,u64,void*);
 static int SW=3120,SH=2080,HZ=60,DPI=264; static pthread_mutex_t M=PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t CV=PTHREAD_COND_INITIALIZER; static bool started;
+static int displayHz(){return __atomic_load_n(&HZ,__ATOMIC_ACQUIRE);}
 static Layer L[65]; static NB fb; static int fbfence=-1; static bool hasfb,use_layer; static u32 shown,nstack,stack[MAXL]; static u32 power=0,light=255; static Frame Qf[16]; static u32 qh,qt; static vblank_t vb; static void*vbd; static bool vson; static u32 vseq; static u64 frames;
 // The service copies every fence it gets from here into its answer and leaves the original open: two a frame, so after 16384 frames the process had no
 // file numbers left, no frame could be committed and the screen flickered between old buffers. So the fences are closed here, 16 frames after they were
@@ -96,7 +97,12 @@ static void*answers(void*){
       }
       if(issued.disconnected()){stopDisplay();pthread_cond_broadcast(&CV);}
       pthread_mutex_unlock(&M);
-    }else if(m.type==D_VSYNC)tick(m.seq);
+    }else if(m.type==D_VSYNC){
+      // The Android panel may change modes after D_HELLO. The timestamp
+      // keeps its original meaning; hz is optional for older hosts.
+      if(m.hz>=24&&m.hz<=240)__atomic_store_n(&HZ,m.hz,__ATOMIC_RELEASE);
+      tick(m.seq);
+    }
     else if(m.type==D_DONE){
       if(strict){
         pthread_mutex_lock(&M);
@@ -133,10 +139,10 @@ EXPORT int SetDisplayVsyncEnabled(u32 dev,bool on){ DEV; Guard g; vson=on; pthre
 EXPORT int WaitForVBlank(u32 dev,u64*ns){ DEV; if(ns)*ns=now(); return OK; }
 EXPORT int InitDisplay(u32 dev){ DEV; return start(); } EXPORT int DeinitDisplay(u32 dev){ DEV; return OK; }
 EXPORT int GetDisplayCapability(u32 dev,Cap&c){ DEV; c.type=1; c.phyw=(u32)(SW*254/(DPI*10)); c.phyh=(u32)(SH*254/(DPI*10)); c.layers=12; c.virt=0; c.wb=false; c.nprop=0; return OK; }
-EXPORT int GetDisplaySupportedModes(u32 dev,Vec<Mode>&v){ DEV; v.resize(1); v.b[0]={SW,SH,(u32)HZ,0}; return OK; }
-EXPORT int GetDisplaySupportedModesExt(u32 dev,Vec<ModeExt>&v){ DEV; v.resize(1); v.b[0]={SW,SH,(u32)HZ,0,0}; return OK; }
+EXPORT int GetDisplaySupportedModes(u32 dev,Vec<Mode>&v){ DEV; v.resize(1); v.b[0]={SW,SH,(u32)displayHz(),0}; return OK; }
+EXPORT int GetDisplaySupportedModesExt(u32 dev,Vec<ModeExt>&v){ DEV; v.resize(1); v.b[0]={SW,SH,(u32)displayHz(),0,0}; return OK; }
 EXPORT int GetDisplayMode(u32 dev,u32&m){ DEV; m=0; return OK; } EXPORT int SetDisplayMode(u32 dev,u32 m){ DEV; return m?BAD:OK; }
-EXPORT int SetDisplayModeAsync(u32 dev,u32 m,mode_t_ cb,void*d){ DEV; if(m)return BAD; if(cb)cb(0,now(),d); return OK; } EXPORT int GetDisplayVBlankPeriod(u32 dev,u64&p){ DEV; p=1000000000ull/HZ; return OK; }
+EXPORT int SetDisplayModeAsync(u32 dev,u32 m,mode_t_ cb,void*d){ DEV; if(m)return BAD; if(cb)cb(0,now(),d); return OK; } EXPORT int GetDisplayVBlankPeriod(u32 dev,u64&p){ DEV; p=1000000000ull/displayHz(); return OK; }
 EXPORT int GetDisplayPowerStatus(u32 dev,u32&s){ DEV; s=power; return OK; } EXPORT int SetDisplayPowerStatus(u32 dev,u32 s){ DEV; power=s;
  DMsg m; memset(&m,0,D_HEAD); m.type=D_POWER; m.n=s; d_send(X.s,m,D_HEAD,nullptr,0); // the app then offers to wake it
  return OK; }
