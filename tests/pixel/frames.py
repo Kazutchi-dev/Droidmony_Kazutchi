@@ -94,7 +94,9 @@ def parse(lines):
     return merged, [b - a for a, b in zip(times, times[1:])]
 
 
-def summarize(samples, hz=120):
+def summarize(samples, hz=120, target_fps=60):
+    if target_fps < 1:
+        raise ValueError("positive target frame rate required")
     if hz < 1:
         raise ValueError("positive refresh rate required")
     merged = sum(count for count, _ in samples)
@@ -103,7 +105,19 @@ def summarize(samples, hz=120):
     if not elapsed:
         raise ValueError("empty sample")
     q = lambda fraction: round(gaps[math.ceil(fraction * len(gaps)) - 1] / 1e6, 3)
-    return dict(samples=len(samples), distinct=len(gaps) + len(samples), merged=merged,
+    slowest = gaps[-math.ceil(len(gaps) / 100):]
+    deadline = 1e9 / target_fps + 500_000
+    misses = longest = 0
+    for _, intervals in samples:
+        run = 0
+        for delta in intervals:
+            run = run + 1 if delta > deadline else 0
+            misses += delta > deadline
+            longest = max(longest, run)
+    return dict(target_fps=target_fps, deadline_misses=misses,
+                longest_miss_run=longest,
+                one_percent_low_fps=round(len(slowest) * 1e9 / sum(slowest), 2),
+                samples=len(samples), distinct=len(gaps) + len(samples), merged=merged,
                 duration_ms=round(elapsed / 1e6, 2), fps=round(len(gaps) * 1e9 / elapsed, 2),
                 median_ms=q(.5), p95_ms=q(.95), p99_ms=q(.99), maximum_ms=q(1),
                 long_intervals=sum(x > 1.5e9 / hz for x in gaps))
@@ -116,6 +130,9 @@ def self_test():
     r = summarize([first, (0, [8333333])])
     assert r["distinct"] == 5 and r["merged"] == 1 and r["fps"] == 90
     assert r["long_intervals"] == 1 and r["maximum_ms"] == 16.667
+    slow = summarize([(0, [16666667, 33333333, 50000000]), (0, [50000000])])
+    assert slow["deadline_misses"] == 3 and slow["longest_miss_run"] == 2
+    assert slow["one_percent_low_fps"] == 20
     marked = ["START_NS 9000", "POLL_NS 10400", "1 8000 1", "2 10000 2", "3 18000 3", "END_NS 19000"]
     assert parse(marked) == (0, [8000])
     tail = ["POLL_NS 20500", "1 8000 1", "3 18000 3", "4 28000 4", "END_NS 31000"]
@@ -140,6 +157,7 @@ def self_test():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hz", type=int, default=120)
+    parser.add_argument("--target-fps", type=int, default=60)
     parser.add_argument("--test", action="store_true")
     parser.add_argument("files", type=Path, nargs="*")
     args = parser.parse_args()
@@ -147,7 +165,7 @@ if __name__ == "__main__":
         self_test()
     if args.files:
         result = summarize([parse(f.read_text(encoding="utf-8-sig").splitlines())
-                            for f in args.files], args.hz)
+                            for f in args.files], args.hz, args.target_fps)
         print(json.dumps(result))
     elif not args.test:
         parser.error("provide at least one input file")

@@ -293,7 +293,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
       android.util.Log.i("msh", "HarmonyOS has ended" + (off ? ": switched off" : ", again")); init.destroyForcibly(); if (helper != null) helper.destroyForcibly(); for (int i = 0; i < 40 && left(true) > 0; i++) Thread.sleep(100); init = helper = null; logo(!off); forget(); if (off) { h.post(this::finishAndRemoveTask); return; }
       quick = !menu && SystemClock.elapsedRealtime() - t < 60000 ? quick + 1 : 0; if (quick == 3) { quick = 0; menu = true; } } } // three starts in a row that ended within a minute: something is broken, the menu can help
   /** One run; true if HarmonyOS wanted to be switched off. */
-  boolean once(int me) throws Exception { monitor.setPhase(droidmony.Stage.PREPARE); if (!new File(root, "system/bin/init").exists()) { show("No HarmonyOS here yet. Its files belong in " + root); return false; }
+  boolean once(int me) throws Exception { long prepareStarted = SystemClock.elapsedRealtime(); monitor.setPhase(droidmony.Stage.PREPARE); if (!new File(root, "system/bin/init").exists()) { show("No HarmonyOS here yet. Its files belong in " + root); return false; }
     final Set<String> previous = pixelBuild ? new HashSet<>(Arrays.asList(graphicsFaults(root))) : Collections.emptySet();
     if (init == null || !init.isAlive()) { wipe(new File(root, "dev/unix")); wipe(new File(root, "dev/__parameters__")); dirs(); answered.await(2, java.util.concurrent.TimeUnit.MINUTES); if (pc) { sized.await(10, java.util.concurrent.TimeUnit.SECONDS); if (width == 0) { show("The screen did not turn on its side."); return false; } } String app = Installer.INSTANCE.version(this).split(" ")[0]; Refusal no = Installer.before(this, id, conf, (of, p, n, all, whole) -> h.post(() -> report.progress(of, app, p, n, all, whole))); if (no != null) { refused = true; h.post(() -> { report.refuse(name(), no); monitor.end(); }); return false; } h.post(report::hide);
       if (pixelBuild) {
@@ -357,19 +357,65 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
       screen(); identity(); touchscreen(); cable(); Journal.turn(base); logged = false; helper(); init = run(new File(base, "run/init.log"), rt, "1" + root.getPath(), "/system/bin/init", "/bin/init", "--second-stage", "0"); }
     monitor.setPhase(droidmony.Stage.INIT);
     GuestLiveness watchdog = new GuestLiveness(new File("/proc"));
-    int few = 0, dark = 0; boolean drawn = false; for (int k = 0; mine(me); k++) {
+    long initStarted = SystemClock.elapsedRealtime();
+    long nextTrim = initStarted + 5000;
+    int few = 0, dark = 0;
+    boolean drawn = false, wakeShown = false;
+    for (int k = 0; mine(me); k++) {
+      long submitted = frames();
       if (pixelBuild) {
-        if ((k < 240 && k % 15 == 0) || (!drawn && frames() > 0))
-          android.util.Log.i("msh", "Pixel " + (androidGpu ? "Android Vulkan" : "CPU") + " frames=" + frames());
-        if (!drawn || k < 180) for (String name : graphicsFaults(root)) {
-          if (!previous.contains(name)) {
+        if (!drawn || k < 180) for (String fault : graphicsFaults(root)) {
+          if (!previous.contains(fault)) {
             android.util.Log.e("msh", "Pixel: display service failed during startup");
             menu = false;
             return false;
           }
         }
       }
-      if (!drawn && frames() > 0) { drawn = true; logo(false); show(""); } if (!init.isAlive()) return init.exitValue() == 43; if (menu) { monitor.setPhase(droidmony.Stage.STOPPING); orderly(); return false; } command(); changed(); knob(); if (net != null) { net.traffic(); if (k % 8 == 0) net.radio(); } Journal.trim(base); if (drawn && !logged && conf.on("log.all")) { logged = true; run(new File(base, "run/hilog.log"), rt, root.getPath(), "/system/bin/hilog", "hilog"); }
-      dark = asleep() != 0 && frames() > 0 ? dark + 1 : 0; boolean z = dark > 4; /* not while it switches off */ h.post(() -> wake.show(z, name(), java.util.TimeZone.getTimeZone(zoneName()))); few = frames() > 0 && !watchdog.enough() ? few + 1 : 0; if (few == 8) return false; for (int i = 0; i < (drawn ? 1 : 14) && (drawn || frames() == 0); i++) Thread.sleep(drawn ? 700 : 50); } return false; }
+      if (!drawn && submitted > 0) {
+        drawn = true;
+        logo(false);
+        show("");
+        if (pixelBuild) {
+          long now = SystemClock.elapsedRealtime();
+          android.util.Log.i("msh", "Pixel startup prepareMs=" + (initStarted - prepareStarted)
+              + " firstSubmissionObservedMs=" + (now - initStarted));
+        }
+      }
+      if (!init.isAlive()) return init.exitValue() == 43;
+      if (menu) {
+        monitor.setPhase(droidmony.Stage.STOPPING);
+        orderly();
+        return false;
+      }
+      command();
+      changed();
+      knob();
+      if (net != null) {
+        net.traffic();
+        if (k % 8 == 0) net.radio();
+      }
+      long now = SystemClock.elapsedRealtime();
+      if (now >= nextTrim) {
+        Journal.trim(base);
+        nextTrim = now + 5000;
+      }
+      if (drawn && !logged && conf.on("log.all")) {
+        logged = true;
+        run(new File(base, "run/hilog.log"), rt, root.getPath(), "/system/bin/hilog", "hilog");
+      }
+      dark = asleep() != 0 && submitted > 0 ? dark + 1 : 0;
+      boolean showWake = dark > 4;
+      if (showWake || wakeShown) {
+        h.post(() -> wake.show(showWake, name(), java.util.TimeZone.getTimeZone(zoneName())));
+        wakeShown = showWake;
+      }
+      few = submitted > 0 && !watchdog.enough() ? few + 1 : 0;
+      if (few == 8) return false;
+      for (int i = 0; i < (drawn ? 1 : 14) && (drawn || frames() == 0); i++)
+        Thread.sleep(drawn ? 700 : 50);
+    }
+    return false;
+  }
   protected void onDestroy() { super.onDestroy(); if (isFinishing()) { if (monitor != null) monitor.end(); Running.end(this); synchronized (Main.class) { turn++; } if (init != null) init.destroyForcibly(); if (helper != null) helper.destroyForcibly(); left(true); android.os.Process.killProcess(android.os.Process.myPid()); } }
 }
