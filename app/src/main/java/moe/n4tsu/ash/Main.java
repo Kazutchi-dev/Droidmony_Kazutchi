@@ -222,13 +222,8 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     // the sound of the boot picture: without these lines it is off, or played at 0 of 15. HarmonyOS reads no parameters from vendor, so they go where it does look
     String extra = Store.read(Store.parameters(this, id));
     if (panel != null) {
-      boolean powerVR = androidGpu && "Tensor G5".equalsIgnoreCase(android.os.Build.SOC_MODEL);
-      String engine = powerVR ? "skia" : conf.get(droidmony.Settings.PIXEL_ENGINE);
-      boolean blur = !powerVR && conf.on(droidmony.Settings.PIXEL_BLUR);
-      if (powerVR) {
-        // These are mandatory for the initial no-ROAA Skia experiment.
-        extra = extra.replaceAll("(?m)^\\s*(persist\\.sys\\.graphic\\.(GpuApitype|blurEnabled|motionBlurEnabled|maskLinearBlurEnabled|SDFBlurEnabled)|persist\\.rosen\\.disableddgr\\.enabled)\\s*=.*$", "");
-      }
+      String engine = conf.get(droidmony.Settings.PIXEL_ENGINE);
+      boolean blur = conf.on(droidmony.Settings.PIXEL_BLUR);
       extra = PixelPanel.parameters(engine, blur, extra);
       android.util.Log.i("msh", "Pixel " + (androidGpu ? "Android Vulkan" : "CPU") + " panel=" + panel.width + "x" + panel.height + " engine=" + engine + " blur=" + blur);
     }

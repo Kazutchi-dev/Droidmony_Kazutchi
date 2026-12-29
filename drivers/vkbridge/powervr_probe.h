@@ -1,9 +1,26 @@
 #pragma once
 #include "powervr_image_probe.h"
+#include <sys/ioctl.h>
 // An isolated real GPU test, before the guest runtime is started.
 // No unsupported extensions are enabled or fabricated.
 namespace msh_pvr {
-static int probe(){
+struct DmaHeapAllocation {uint64_t bytes;uint32_t fd,fdFlags;uint64_t heapFlags;};
+static int probeDmaHeap(VkDeviceSize bytes){
+    int heap=open("/dev/dma_heap/system",O_RDONLY|O_CLOEXEC);
+    if(heap<0)return -1;
+    const long page=sysconf(_SC_PAGESIZE);
+    if(page<=0||bytes>SIZE_MAX-size_t(page)){close(heap);return -1;}
+    DmaHeapAllocation request{(bytes+page-1)/page*page,0,O_RDWR|O_CLOEXEC,0};
+    int result=ioctl(heap,_IOWR('H',0,DmaHeapAllocation),&request);
+    close(heap);
+    return result<0?-1:int(request.fd);
+}
+static bool dmaCpuSync(int fd,uint64_t flags){
+    int result;
+    do result=ioctl(fd,_IOW('b',0,uint64_t),&flags);while(result<0&&(errno==EINTR||errno==EAGAIN));
+    return result==0;
+}
+static int probe(bool dma=false){
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion=VK_API_VERSION_1_1;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -38,7 +55,7 @@ static int probe(){
         vkGetPhysicalDeviceFeatures2(gpu,&f);
         roaa=ro.rasterizationOrderColorAttachmentAccess==VK_TRUE;
     }
-    printf("ROAA feature: %s; G5 uses experimental Skia, no DDGR blur\n",roaa?"yes":"NO");
+    printf("ROAA feature: %s\n",roaa?"yes":"NO");
     VkPhysicalDeviceMemoryProperties mp{};vkGetPhysicalDeviceMemoryProperties(gpu,&mp);
     for(uint32_t i=0;i<mp.memoryTypeCount;i++)printf("memory type %u flags=%x heap=%u\n",i,mp.memoryTypes[i].propertyFlags,mp.memoryTypes[i].heapIndex);
     fflush(stdout);
@@ -61,13 +78,49 @@ static int probe(){
     VkDevice d=VK_NULL_HANDLE;if(vkCreateDevice(gpu,&dc,nullptr,&d))return 2;
     VkQueue q;vkGetDeviceQueue(d,family,0,&q);
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bc.size=4096;bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;bc.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    const auto dmaType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,nullptr,dmaType};
+    if(dma){
+        VkPhysicalDeviceExternalBufferInfo info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,nullptr,0,bc.usage,dmaType};
+        VkExternalBufferProperties result{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        vkGetPhysicalDeviceExternalBufferProperties(gpu,&info,&result);
+        if(!bridge||!(result.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)){
+            puts("DMA-BUF buffer import unavailable");return 3;
+        }
+        bc.pNext=&external;
+    }
     VkBuffer b=VK_NULL_HANDLE;if(vkCreateBuffer(d,&bc,nullptr,&b))return 2;
     VkMemoryRequirements mr{};vkGetBufferMemoryRequirements(d,b,&mr);
+    int dmaFd=-1,driverFd=-1;
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,nullptr,VK_NULL_HANDLE,b};
+    VkImportMemoryFdInfoKHR imported{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,&dedicated,dmaType,-1};
+    if(dma){
+        dmaFd=probeDmaHeap(mr.size);
+        if(dmaFd<0){puts("DMA heap unavailable to Android app");return 3;}
+        auto properties=(PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(d,"vkGetMemoryFdPropertiesKHR");
+        VkMemoryFdPropertiesKHR supported{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+        if(!properties||properties(d,dmaType,dmaFd,&supported)){puts("DMA-BUF memory properties rejected");return 3;}
+        mr.memoryTypeBits&=supported.memoryTypeBits;
+        driverFd=fcntl(dmaFd,F_DUPFD_CLOEXEC,3);
+        if(driverFd<0)return 3;
+        imported.fd=driverFd;
+    }
     uint32_t type=UINT32_MAX;
-    for(uint32_t i=0;i<mp.memoryTypeCount;i++)if((mr.memoryTypeBits&(1u<<i))&&(mp.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){type=i;if(coherentHost(mp.memoryTypes[i].propertyFlags))break;}
+    for(uint32_t i=0;i<mp.memoryTypeCount;i++)if((mr.memoryTypeBits&(1u<<i))&&(dma||(mp.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))){type=i;if(coherentHost(mp.memoryTypes[i].propertyFlags))break;}
     if(type==UINT32_MAX){puts("No host-visible test memory");return 2;}
     VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;
-    VkDeviceMemory m=VK_NULL_HANDLE;if(vkAllocateMemory(d,&ma,nullptr,&m)||vkBindBufferMemory(d,b,m,0))return 2;
+    if(dma){
+        off_t length=lseek(dmaFd,0,SEEK_END);
+        if(length<=0||uint64_t(length)<ma.allocationSize)return 3;
+        ma.allocationSize=length;
+        ma.pNext=&imported;
+    }
+    VkDeviceMemory m=VK_NULL_HANDLE;
+    if(vkAllocateMemory(d,&ma,nullptr,&m)){
+        if(driverFd>=0)close(driverFd);
+        return 2;
+    }
+    if(vkBindBufferMemory(d,b,m,0))return 2;
     VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pc.queueFamilyIndex=family;
     VkCommandPool pool=VK_NULL_HANDLE;if(vkCreateCommandPool(d,&pc,nullptr,&pool))return 2;
     VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
@@ -82,22 +135,31 @@ static int probe(){
     if(vkCreateFence(d,&fc,nullptr,&fence))return 2;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&cmd;
     if(vkQueueSubmit(q,1,&si,fence)||vkWaitForFences(d,1,&fence,VK_TRUE,5000000000ull)){puts("GPU submission failed or timed out");return 2;}
-    void* data=nullptr;if(vkMapMemory(d,m,0,VK_WHOLE_SIZE,0,&data))return 2;
-    if(!coherentHost(mp.memoryTypes[type].propertyFlags)){
+    void* data=nullptr;
+    if(dma){
+        data=mmap(nullptr,4096,PROT_READ,MAP_SHARED,dmaFd,0);
+        if(data==MAP_FAILED||!dmaCpuSync(dmaFd,1))return 3;
+    }else if(vkMapMemory(d,m,0,VK_WHOLE_SIZE,0,&data))return 2;
+    if(!dma&&!coherentHost(mp.memoryTypes[type].propertyFlags)){
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=m;range.size=VK_WHOLE_SIZE;
         if(vkInvalidateMappedMemoryRanges(d,1,&range))return 2;
     }
     bool filled=true;for(unsigned i=0;i<1024;i++)filled&=((uint32_t*)data)[i]==0x6b75617au;
-    vkUnmapMemory(d,m);vkDestroyFence(d,fence,nullptr);vkDestroyCommandPool(d,pool,nullptr);
+    if(dma){
+        filled=dmaCpuSync(dmaFd,5)&&filled;
+        munmap(data,4096);close(dmaFd);
+    }else vkUnmapMemory(d,m);
+    vkDestroyFence(d,fence,nullptr);vkDestroyCommandPool(d,pool,nullptr);
     vkDestroyBuffer(d,b,nullptr);vkFreeMemory(d,m,nullptr);
     printf("GPU fill/readback: %s\n",filled?"PASS":"FAIL");fflush(stdout);
     if(!filled)return 2;
+    if(dma){puts("DMA-BUF buffer GPU fill and shared CPU readback passed");vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);return 0;}
     if(!bridge){puts("BLOCKED: required DMA-BUF or synchronization extensions missing");return 3;}
     bool image=imageProbe(gpu,d,q,family,foreign);
     printf("DMA-BUF image + Android CPU readback: %s\n",image?"PASS":"FAIL");fflush(stdout);
     if(!image)return 3;
     vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);
-    puts("Isolated image path passed; guest Skia boot remains experimental");
+    puts("Isolated image path passed");
     return 0;
 }
 }

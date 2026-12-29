@@ -18,6 +18,7 @@
 #include "cache.h"
 #include "handles.h"
 #include "powervr_policy.h"
+#include "powervr_spirv.h"
 #include "coherent_shadow.h"
 #include "powervr_probe.h"
 static CompositorCache cache;
@@ -120,6 +121,11 @@ static std::shared_ptr<DeviceMemory> memoryFor(VkDevice device){
     return it==deviceMemory.end()?nullptr:it->second;
 }
 static bool isPowerVR(VkPhysicalDevice p){ VkPhysicalDeviceProperties props{}; vkGetPhysicalDeviceProperties(p,&props); return msh_pvr::isVendor(props.vendorID); }
+// Upstream PR #51 traces duplicate FPFastMathDefault modes in Zink shaders
+// to a PowerVR compiler hang. Filter the affected optional extension.
+static bool powerVRCompilerExtension(const char* name){
+    return !strcmp(name,VK_KHR_SHADER_FLOAT_CONTROLS_2_EXTENSION_NAME);
+}
 static bool nativeDevice(VkDevice d){
     auto memory=memoryFor(d);
     return memory&&memory->nativeTypes.memoryTypeCount;
@@ -331,7 +337,9 @@ struct Wire:Cursor {
         std::vector<VkExtensionProperties> orig(count);
         if((r=enumerate(&count,orig.data())))return r;
         unsigned returned=0;
+        const bool powerVR=gpu&&isPowerVR(gpu);
         for(auto& prop:orig)if(extension(prop.extensionName,gpu!=VK_NULL_HANDLE)){
+            if(powerVR&&powerVRCompilerExtension(prop.extensionName))continue;
             if(dst&&returned>=*n)return VK_INCOMPLETE;
             if(dst)dst[returned]=prop;
             ++returned;
@@ -477,6 +485,13 @@ static void clamp(VkPhysicalDeviceProperties& p){
 }
 static void after(Wire&,AGetPhysicalDeviceProperties&a,int64_t){clamp(*a.pProperties);}
 static void after(Wire&,AGetPhysicalDeviceProperties2&a,int64_t){clamp(a.pProperties->properties);}
+static void after(Wire&,AGetPhysicalDeviceFeatures2&a,int64_t r){
+    if(r||!a.pFeatures)return;
+    for(auto* feature=(VkBaseOutStructure*)a.pFeatures->pNext;feature;feature=feature->pNext){
+        if(feature->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT_CONTROLS_2_FEATURES&&isPowerVR(a.physicalDevice))
+            ((VkPhysicalDeviceShaderFloatControls2Features*)feature)->shaderFloatControls2=VK_FALSE;
+    }
+}
 static void adjust(VkPhysicalDeviceMemoryProperties&p){
     if(p.memoryTypeCount!=cached)return;
     p.memoryTypes[cached]=p.memoryTypes[nativeCached];
@@ -501,7 +516,7 @@ static void before(Wire&w,ACreateDevice&a){
     auto*c=const_cast<VkDeviceCreateInfo*>(a.pCreateInfo);
     for(unsigned j=0;j<c->enabledExtensionCount;j++){
         auto*name=c->ppEnabledExtensionNames[j];
-        if(!name||!extension(name,true)){
+        if(!name||!extension(name,true)||(native&&powerVRCompilerExtension(name))){
             WARN("unsupported extension %.100s",name?name:"(null)");w.ok=false;return;
         }
         w.enabled.push_back(name);
@@ -522,6 +537,14 @@ static void after(Wire&,ACreateDevice&a,int64_t r){
         }
         cache.start(a.physicalDevice,*a.pDevice);
     }
+}
+static void before(Wire&w,ACreateShaderModule&a){
+    if(!nativeDevice(w.device)||!a.pCreateInfo||a.pCreateInfo->codeSize%4)return;
+    auto* info=const_cast<VkShaderModuleCreateInfo*>(a.pCreateInfo);
+    // Decoding has copied and bounded this input in the channel's private arena.
+    auto* code=const_cast<uint32_t*>(info->pCode);
+    auto words=msh_spirv::fullPrecision(code,info->codeSize/4,code);
+    if(words)info->codeSize=words*sizeof(*code);
 }
 static void before(Wire&,ADestroyDevice&a){cache.stop(a.device);}
 static void after(Wire&,ACreatePipelineCache&a,int64_t r){
@@ -763,6 +786,7 @@ static void* serve(void*arg){
 }
 int main(int argc,char**argv){
     if(argc==2&&!strcmp(argv[1],"--powervr-probe"))return msh_pvr::probe();
+    if(argc==2&&!strcmp(argv[1],"--powervr-probe-dma"))return msh_pvr::probe(true);
     if((argc!=3&&argc!=4)||strcmp(argv[1],"--fd")||strcmp(argv[2],"3"))return 2;
     if(argc==4&&!strcmp(argv[3],"--cache")){
         struct stat st{};
