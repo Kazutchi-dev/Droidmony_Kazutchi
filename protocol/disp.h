@@ -2,8 +2,9 @@
 #pragma once
 typedef __UINT64_TYPE__ u64; typedef __INT64_TYPE__ i64_; typedef __UINT32_TYPE__ u32; typedef __UINT8_TYPE__ u8;
 #define MSHDISP "/dev/unix/socket/mshdisp"
-enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_FAILED, D_VULKAN, D_PENDING };  // D_CAMERA: from then on only CMsg (cam.h)
+enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_FAILED, D_VULKAN, D_PENDING, D_YUV_LAYOUT };  // D_CAMERA: from then on only CMsg (cam.h)
 // D_PLAIN size: memory of so many bytes for a picture that is never shown -> its file. Asked for where the phone has no /dev/dma_heap (kernels before 5.10, which had ION); it lives as long as its files.
+// D_YUV_LAYOUT requests a validated native PowerVR YUV layout (w,h,fmt); reply n=mode,stride,seq=UV offset,size. No FD.
 // D_ALLOC seq=1 requests CPU-readable and writable buffers. The reply carries the inode in seq.
 // D_DISPLAY n=1 waits for acknowledgements. n=2 requests a release sync_file
 // via D_PENDING. D_HELLO confirms the mode. D_FAILED reports a failed release.

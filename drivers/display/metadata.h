@@ -67,7 +67,7 @@ public:
     Mapping& operator=(const Mapping&) = delete;
 
     template<class Handle> explicit Mapping(const Handle &h) {
-        if (h.reserveFds != 1 || h.reserveInts != 1 || h.reserve[1] != tag ||
+        if (h.reserveFds != 1 || (h.reserveInts != 1 && h.reserveInts != 3) || h.reserve[1] != tag ||
             h.reserve[0] < 0 || h.reserve[0] == h.fd) return;
         const int fd = h.reserve[0];
         const int flags = fcntl(fd, F_GET_SEALS);

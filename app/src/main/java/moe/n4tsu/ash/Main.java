@@ -339,6 +339,9 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
         } else if (selection.exists() && !selection.delete()) {
           throw new IOException("Unable to select CPU rendering");
         }
+        File pvrLayout = new File(root, "vendor/etc/msh_powervr");
+        if (androidGpu && "Tensor G5".equalsIgnoreCase(android.os.Build.SOC_MODEL)) put(pvrLayout, "1\n");
+        else if (pvrLayout.exists() && !pvrLayout.delete()) throw new IOException("Unable to reset PowerVR layout selection");
         android.util.Log.i("msh", "Pixel: verified display and Vulkan drivers");
       }
       screen(); identity(); touchscreen(); cable(); Journal.turn(base); logged = false; helper(); init = run(new File(base, "run/init.log"), rt, "1" + root.getPath(), "/system/bin/init", "/bin/init", "--second-stage", "0"); }

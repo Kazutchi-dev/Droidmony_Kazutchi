@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include "gpu_backend.h"
+#include "yuv_layout.h"
 static msh_gpu::Backend gpu_backend(){
   using namespace msh_gpu;
   const char*mode=getenv("MSH_PIXEL_GPU");
@@ -38,11 +39,36 @@ struct Lock { u32 v=0; void lock(){ for(int i=0;__atomic_exchange_n(&v,1,__ATOMI
 struct NB { u32 id; u64 off,size; u32 w,h,stride,fmt; u64 usage; }; // off: the inode, which names a dma-buf in every process
 struct PL { NB nb; int dst[4],crop[4]; u32 alpha,blend,flags,color; };
 struct BufferHandle { int fd,width,stride,height,size,format; u64 usage; void*virAddr; u64 phyAddr; u32 reserveFds,reserveInts; int reserve[]; };
+// YUV metadata extends the existing MSH1 handle with offset and layout mode.
+static u64 yuv_offset(const BufferHandle&h){
+  if(h.reserveFds==1&&h.reserveInts==3&&h.reserve[1]==0x4d534831){
+    msh_yuv::Layout a{(u32)h.stride,(u32)h.reserve[3],(u32)h.reserve[2],(u32)h.size};
+    if(msh_yuv::valid(a,(u32)h.width,(u32)h.height,(u32)h.format))return a.uv;
+  }
+  return msh_yuv::legacyOffset((u32)h.stride,(u32)h.height);
+}
+static u32 yuv_mode(const BufferHandle&h){
+  if(h.reserveFds==1&&h.reserveInts==3&&h.reserve[1]==0x4d534831){
+    msh_yuv::Layout a{(u32)h.stride,(u32)h.reserve[3],(u32)h.reserve[2],(u32)h.size};
+    if(msh_yuv::valid(a,(u32)h.width,(u32)h.height,(u32)h.format))return a.mode;
+  }
+  return 0;
+}
 struct Ctx { int s=-1,kgsl=-1; u32 tl=0; u64 submits=0,done=0; }; static Ctx X; static Lock Xl;
 static u64 now(){ timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000ull+t.tv_nsec; }
 static bool d_send(int s,const DMsg&m,size_t n,const int*fds,int nf){ iovec v={(void*)&m,n}; alignas(8) char c[CMSG_SPACE(4*(D_MAXL+1))]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; if(nf){ memset(c,0,sizeof c); h.msg_control=c; h.msg_controllen=CMSG_SPACE(4*nf); cmsghdr*q=CMSG_FIRSTHDR(&h); q->cmsg_level=SOL_SOCKET; q->cmsg_type=SCM_RIGHTS; q->cmsg_len=CMSG_LEN(4*nf); memcpy(CMSG_DATA(q),fds,4*nf); } ssize_t r; do r=sendmsg(s,&h,MSG_NOSIGNAL); while(r<0&&errno==EINTR); return r==(ssize_t)n; }
 static bool d_recv(int s,DMsg&m,int*fd){ iovec v={&m,sizeof m}; alignas(8) char c[CMSG_SPACE(16)]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; h.msg_control=c; h.msg_controllen=sizeof c; ssize_t r; do r=recvmsg(s,&h,MSG_CMSG_CLOEXEC); while(r<0&&errno==EINTR); if(fd)*fd=-1; if(r<(ssize_t)D_HEAD)return false; for(cmsghdr*q=CMSG_FIRSTHDR(&h);q;q=CMSG_NXTHDR(&h,q))if(q->cmsg_type==SCM_RIGHTS){ int f; memcpy(&f,CMSG_DATA(q),4); if(fd)*fd=f; else close(f); } return true; }
 static int d_connect(){ int s=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0); if(s<0)return -1; sockaddr_un a; memset(&a,0,sizeof a); a.sun_family=AF_UNIX; strcpy(a.sun_path,MSHDISP); if(connect(s,(sockaddr*)&a,offsetof(sockaddr_un,sun_path)+strlen(MSHDISP)+1)){ close(s); return -1; } return s; }
+// Separate request socket: never race buffer allocation replies on X.s.
+static bool pvr_yuv_layout(u32 w,u32 h,u32 fmt,msh_yuv::Layout&out){
+  if(gpu_backend()!=msh_gpu::Backend::Android||access("/vendor/etc/msh_powervr",F_OK)||!msh_yuv::format(fmt)||!w||!h||w>8192||h>8192)return false;
+  int s=d_connect(); if(s<0)return false;
+  timeval tv={5,0}; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv);
+  DMsg m{};m.type=D_YUV_LAYOUT;m.w=w;m.h=h;m.fmt=fmt;
+  bool ok=d_send(s,m,D_HEAD,nullptr,0)&&d_recv(s,m,nullptr)&&m.type==D_YUV_LAYOUT&&m.w==(int)w&&m.h==(int)h&&m.fmt==fmt;
+  close(s); if(!ok)return false;
+  out={m.stride,m.n,m.seq,m.size}; return msh_yuv::valid(out,w,h,fmt);
+}
 static bool up(){ if(X.s>=0)return true; Xl.lock(); if(X.s<0)X.s=d_connect(); Xl.unlock(); return X.s>=0; }
 static bool nb_from(const BufferHandle*h,NB*n){ struct stat st; if(!h||h->fd<0||fstat(h->fd,&st))return false; *n=NB{1,(u64)st.st_ino,(u64)h->size,(u32)h->width,(u32)h->height,(u32)h->stride,(u32)h->format,h->usage}; return true; }
 // ---- fences ----

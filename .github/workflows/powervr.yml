@@ -59,6 +59,8 @@ jobs:
           /tmp/powervr-policy
           c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/powervr_coherent_test.cc -o /tmp/powervr-coherent
           /tmp/powervr-coherent
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/powervr_yuv_layout_test.cc -o /tmp/powervr-yuv
+          /tmp/powervr-yuv
       - uses: ./.github/actions/parts
       - name: Matching Vulkan registry and headers
         run: |

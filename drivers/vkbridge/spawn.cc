@@ -75,6 +75,7 @@ extern "C" __attribute__((visibility("default"))) void pixel_spawn(int s,uint64_
 
 #include "disp.h"
 #include "timeline.h"
+#include "powervr_yuv_layout.h"
 #include <atomic>
 
 struct AndroidDisplay : DTimeline {
