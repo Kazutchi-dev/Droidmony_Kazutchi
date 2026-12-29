@@ -34,7 +34,7 @@ static bool query(uint32_t w,uint32_t h,uint32_t f,msh_yuv::Layout& out){
     bool ok=false;
     for(auto use:uses)for(uint32_t mode=1;mode<=2&&!ok;mode++){
         ci.usage=use;ci.tiling=mode==1?VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT:VK_IMAGE_TILING_LINEAR;ext.pNext=mode==1?&list:nullptr;
-        VkPhysicalDeviceExternalImageFormatInfo e{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};e.handleType=ext.handleTypes;
+        VkPhysicalDeviceExternalImageFormatInfo e{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};e.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
         VkPhysicalDeviceImageDrmFormatModifierInfoEXT dm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,&e};dm.drmFormatModifier=0;dm.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         VkPhysicalDeviceImageFormatInfo2 fi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,mode==1?(const void*)&dm:(const void*)&e};fi.format=fmt;fi.type=ci.imageType;fi.tiling=ci.tiling;fi.usage=ci.usage;
         VkExternalImageFormatProperties ep{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};VkImageFormatProperties2 fp{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,&ep};
