@@ -106,6 +106,8 @@ static uint64_t nanos(){
 struct Metrics {
     uint64_t start=nanos(),cpu=0,sync=0,bytes=0,traffic=0;
     unsigned fast=0,packets=0,commands=0,submits=0,copies=0;
+    uint64_t uploadNs=0,readbackNs=0,lockNs=0,uploadBytes=0,readbackBytes=0,uncachedReadbackBytes=0;
+    unsigned uploads=0,readbacks=0,fenceReady=0,fencePending=0;
     struct Op {unsigned count;uint64_t total;};
     Op ops[OP_Count]{};
     unsigned singles[OP_Count]{};
@@ -140,6 +142,9 @@ struct Metrics {
                 (unsigned long long)((now-start)/1000000),packets,(unsigned long long)(traffic>>10),commands,submits,
                 (unsigned long long)(cpu/1000),(unsigned long long)(sync/1000),copies,
                 (unsigned long long)(bytes>>20),fast,list);
+            LOG("syncdetail uploadUs=%llu readbackUs=%llu lockWaitUs=%llu uploads=%u readbacks=%u uploadMB=%llu readbackMB=%llu uncachedNativeReadMB=%llu fenceReady=%u fencePending=%u",
+                (unsigned long long)(uploadNs/1000),(unsigned long long)(readbackNs/1000),(unsigned long long)(lockNs/1000),uploads,readbacks,
+                (unsigned long long)(uploadBytes>>20),(unsigned long long)(readbackBytes>>20),(unsigned long long)(uncachedReadbackBytes>>20),fenceReady,fencePending);
         }
         *this=Metrics{};
     }
@@ -391,11 +396,17 @@ struct Wire:Cursor {
         auto begin=nanos();
 #endif
         std::lock_guard guard(memoryLock);
+#if PIXEL_VK_STATS
+        metrics.lockNs+=nanos()-begin;
+        if(upload)++metrics.uploads;else ++metrics.readbacks;
+#endif
         for(auto&[mem,a]:allocations){
             if(device!=a.device || !a.gpu || !a.automatic())continue;
 
 #if PIXEL_VK_STATS
             ++metrics.copies;metrics.bytes+=a.length;
+            if(upload)metrics.uploadBytes+=a.length;
+            else{metrics.readbackBytes+=a.length;if(a.nativeMemory&&!(a.flags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT))metrics.uncachedReadbackBytes+=a.length;}
 #endif
             if(a.direct()){
                 VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -405,7 +416,9 @@ struct Wire:Cursor {
             } else a.copy(upload);
         }
 #if PIXEL_VK_STATS
-        metrics.sync+=nanos()-begin;
+        auto elapsed=nanos()-begin;
+        metrics.sync+=elapsed;
+        if(upload)metrics.uploadNs+=elapsed;else metrics.readbackNs+=elapsed;
 #endif
     }
 };
@@ -586,7 +599,13 @@ static void before(Wire&w,AQueueSubmit2&a){
     ++w.submits;
     for(unsigned i=0;i<a.submitCount;i++)if(a.pSubmits&&a.pSubmits[i].commandBufferInfoCount){w.sync(true);break;}
 }
-static void after(Wire&w,AGetFenceStatus&,int64_t r){if(!r)w.sync(false);}
+static void after(Wire&w,AGetFenceStatus&,int64_t r){
+#if PIXEL_VK_STATS
+    if(r==VK_SUCCESS)++w.metrics.fenceReady;
+    else if(r==VK_NOT_READY)++w.metrics.fencePending;
+#endif
+    if(!r)w.sync(false);
+}
 static void after(Wire&w,AWaitForFences&,int64_t r){if(!r)w.sync(false);}
 static void after(Wire&w,AWaitSemaphores&,int64_t r){if(!r)w.sync(false);}
 static void after(Wire&w,ADeviceWaitIdle&,int64_t r){if(!r)w.sync(false);}

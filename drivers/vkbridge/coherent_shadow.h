@@ -8,10 +8,40 @@
 // writes and a submission does not write back untouched, potentially stale bytes.
 // The caller must still respect Vulkan execution/memory synchronization.
 namespace msh_pvr {
+// A line is at most 64 bytes. Each bit corresponds to one differing byte.
+inline uint64_t dirtyBytes(const uint8_t* guest,const uint8_t* shadow,size_t n){
+    uint64_t mask=0;
+    size_t p=0;
+    for(;p+8<=n;p+=8){
+        uint64_t a,b; memcpy(&a,guest+p,8);memcpy(&b,shadow+p,8);
+        auto x=a^b;
+        // Set the high bit of every nonzero byte without carry between bytes.
+        auto high=(((x&0x7f7f7f7f7f7f7f7full)+0x7f7f7f7f7f7f7f7full)|x)&0x8080808080808080ull;
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        high=__builtin_bswap64(high);
+#endif
+        mask|=(((high>>7)*0x0102040810204080ull)>>56)<<p;
+    }
+    for(;p<n;++p)if(guest[p]!=shadow[p])mask|=uint64_t(1)<<p;
+    return mask;
+}
+// Keep the common clean-page loop small; dirty lines take the slow path.
+__attribute__((noinline)) inline void mergeDirty(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t k,bool upload){
+    uint64_t mask=dirtyBytes(guest,shadow,k);
+    if(!upload)mask=(~mask)&(k==64?~uint64_t(0):(uint64_t(1)<<k)-1);
+    auto* src=upload?guest:gpu;
+    auto* dst=upload?gpu:guest;
+    while(mask){
+        unsigned p=__builtin_ctzll(mask);
+        uint64_t shifted=mask>>p;
+        unsigned len=~shifted?__builtin_ctzll(~shifted):64;
+        if(len==1){const uint8_t value=src[p];dst[p]=value;shadow[p]=value;}
+        else{memcpy(dst+p,src+p,len);memcpy(shadow+p,upload?src+p:dst+p,len);}
+        if(len==64)break;
+        mask&=~(((uint64_t(1)<<len)-1)<<p);
+    }
+}
 inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,bool upload){
-    // Most persistent mappings are unchanged at a queue boundary. Compare
-    // whole pages in the optimized libc routine rather than issuing 64-byte
-    // calls for every cache line. Readback uses bulk copies for clean pages.
     while(n){
         size_t page=n<4096?n:4096;
         if(!memcmp(guest,shadow,page)){
@@ -21,26 +51,13 @@ inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,b
         }
         size_t left=page;
         while(left){
-        size_t k=left<64?left:64;
-        if(!memcmp(guest,shadow,k)){
-            if(!upload){memcpy(guest,gpu,k);memcpy(shadow,guest,k);}
-        }else{
-            size_t p=0;
-            while(p<k){
-                bool dirty=guest[p]!=shadow[p];
-                size_t end=p+1;
-                while(end<k&&(guest[end]!=shadow[end])==dirty)++end;
-                if(upload&&dirty){
-                    memcpy(gpu+p,guest+p,end-p);
-                    memcpy(shadow+p,guest+p,end-p);
-                }else if(!upload&&!dirty){
-                    memcpy(guest+p,gpu+p,end-p);
-                    memcpy(shadow+p,guest+p,end-p);
-                }
-                p=end;
+            size_t k=left<64?left:64;
+            if(!memcmp(guest,shadow,k)){
+                if(!upload){memcpy(guest,gpu,k);memcpy(shadow,guest,k);}
+            }else{
+                mergeDirty(guest,gpu,shadow,k,upload);
             }
-        }
-        guest+=k;gpu+=k;shadow+=k;left-=k;n-=k;
+            guest+=k;gpu+=k;shadow+=k;left-=k;n-=k;
         }
     }
 }

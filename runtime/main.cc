@@ -3,10 +3,11 @@
 void daemon_main();
 #include <stdarg.h>
 #include "bytes.h"
+#include "bytes_compare.h"
 extern "C" {
 void*memcpy(void*d,const void*s,u64 n){ return msh_memory::copy(d,s,n); }
 void*memset(void*d,int c,u64 n){ return msh_memory::fill(d,c,n); }
-int memcmp(const void*a,const void*b,u64 n){ const u8*x=(const u8*)a,*y=(const u8*)b; for(;n--;x++,y++)if(*x!=*y)return *x-*y; return 0; }
+int memcmp(const void*a,const void*b,u64 n){ return msh_memory::compare(a,b,n); }
 u64 strlen(const char*s){ const char*p=s; while(*p){ p++; asm volatile(""); } return p-s; }
 void rt_jump(u64 sp,u64 pc); void rt_entry(); }
 char root[256]; int rootlen; int trace; const char*prog;
