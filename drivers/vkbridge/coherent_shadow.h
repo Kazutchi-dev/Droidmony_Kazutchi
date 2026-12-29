@@ -9,8 +9,19 @@
 // The caller must still respect Vulkan execution/memory synchronization.
 namespace msh_pvr {
 inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,bool upload){
+    // Most persistent mappings are unchanged at a queue boundary. Compare
+    // whole pages in the optimized libc routine rather than issuing 64-byte
+    // calls for every cache line. Readback uses bulk copies for clean pages.
     while(n){
-        size_t k=n<64?n:64;
+        size_t page=n<4096?n:4096;
+        if(!memcmp(guest,shadow,page)){
+            if(!upload){memcpy(guest,gpu,page);memcpy(shadow,guest,page);}
+            guest+=page;gpu+=page;shadow+=page;n-=page;
+            continue;
+        }
+        size_t left=page;
+        while(left){
+        size_t k=left<64?left:64;
         if(!memcmp(guest,shadow,k)){
             if(!upload){memcpy(guest,gpu,k);memcpy(shadow,guest,k);}
         }else{
@@ -29,7 +40,8 @@ inline void mergeCoherent(uint8_t* guest,uint8_t* gpu,uint8_t* shadow,size_t n,b
                 p=end;
             }
         }
-        guest+=k;gpu+=k;shadow+=k;n-=k;
+        guest+=k;gpu+=k;shadow+=k;left-=k;n-=k;
+        }
     }
 }
 }

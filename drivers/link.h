@@ -62,13 +62,29 @@ static bool d_recv(int s,DMsg&m,int*fd){ iovec v={&m,sizeof m}; alignas(8) char 
 static int d_connect(){ int s=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0); if(s<0)return -1; sockaddr_un a; memset(&a,0,sizeof a); a.sun_family=AF_UNIX; strcpy(a.sun_path,MSHDISP); if(connect(s,(sockaddr*)&a,offsetof(sockaddr_un,sun_path)+strlen(MSHDISP)+1)){ close(s); return -1; } return s; }
 // Separate request socket: never race buffer allocation replies on X.s.
 static bool pvr_yuv_layout(u32 w,u32 h,u32 fmt,msh_yuv::Layout&out){
-  if(gpu_backend()!=msh_gpu::Backend::Android||access("/vendor/etc/msh_powervr",F_OK)||!msh_yuv::format(fmt)||!w||!h||w>8192||h>8192)return false;
+  if(!msh_yuv::format(fmt)||!w||!h||w>8192||h>8192)return false;
+  if(gpu_backend()!=msh_gpu::Backend::Android||access("/vendor/etc/msh_powervr",F_OK))return false;
+  // Per-process cache avoids a socket connection, thread and IPC on every
+  // allocation of a video frame. Both chroma orders have the same layout.
+  fmt=msh_yuv::pixelBytes(fmt)==1?24:35;
+  struct Cached { u32 w,h,fmt; bool known,ok; msh_yuv::Layout value; };
+  static Cached cache[64]; static u32 next; static Lock lock;
+  lock.lock();
+  for(const auto& c:cache)if(c.known&&c.w==w&&c.h==h&&c.fmt==fmt){
+    bool ok=c.ok;out=c.value;lock.unlock();return ok;
+  }
+  lock.unlock();
   int s=d_connect(); if(s<0)return false;
   timeval tv={5,0}; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv);
   DMsg m{};m.type=D_YUV_LAYOUT;m.w=w;m.h=h;m.fmt=fmt;
   bool ok=d_send(s,m,D_HEAD,nullptr,0)&&d_recv(s,m,nullptr)&&m.type==D_YUV_LAYOUT&&m.w==(int)w&&m.h==(int)h&&m.fmt==fmt;
   close(s); if(!ok)return false;
-  out={m.stride,m.n,m.seq,m.size}; return msh_yuv::valid(out,w,h,fmt);
+  out={m.stride,m.n,m.seq,m.size}; bool valid=msh_yuv::valid(out,w,h,fmt);
+  // Cache explicit negative replies too, but never timeouts or failed IPC.
+  if(valid||(!m.n&&!m.stride&&!m.seq&&!m.size)){
+    lock.lock();cache[next++%64]={w,h,fmt,true,valid,out};lock.unlock();
+  }
+  return valid;
 }
 static bool up(){ if(X.s>=0)return true; Xl.lock(); if(X.s<0)X.s=d_connect(); Xl.unlock(); return X.s>=0; }
 static bool nb_from(const BufferHandle*h,NB*n){ struct stat st; if(!h||h->fd<0||fstat(h->fd,&st))return false; *n=NB{1,(u64)st.st_ino,(u64)h->size,(u32)h->width,(u32)h->height,(u32)h->stride,(u32)h->format,h->usage}; return true; }

@@ -112,8 +112,8 @@ struct Metrics {
     void account(uint64_t begin,uint32_t b) {
         uint64_t now=nanos();
         cpu+=now-begin;traffic+=b;++packets;
-        if(now-start<900000000ull)return;
-        if(commands>120||submits>10){
+        if(now-start<5000000000ull)return;
+        if(commands>120||submits>0){
             char list[670]={};
             if(packets>4000){
                 size_t n=0;

@@ -43,6 +43,7 @@ jobs:
     env:
       PIXEL: '1'
       PIXEL_GPU_ONLY: '1'
+      PIXEL_VK_STATS: '1'
       PVR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
