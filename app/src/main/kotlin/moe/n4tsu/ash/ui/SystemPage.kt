@@ -33,11 +33,12 @@ import java.io.File
                     listOf("native" to l.t(R.string.pixel_native), "100" to l.t(R.string.pixel_system),
                         "67" to l.t(R.string.pixel_balanced), "50" to l.t(R.string.pixel_fast)),
                     s[Settings.PIXEL_SCALE]) { set(Settings.PIXEL_SCALE, it) }
+                val powerVR = android.os.Build.SOC_MODEL.equals("Tensor G5", true) && s[Settings.PIXEL_BACKEND] == "android"
                 choice(R.drawable.ic_palette, t(R.string.pixel_renderer),
-                    listOf("skia" to l.t(R.string.pixel_skia), "ddgr" to l.t(R.string.pixel_ddgr)),
-                    s[Settings.PIXEL_ENGINE]) { set(Settings.PIXEL_ENGINE, it) }
+                    if (powerVR) listOf("skia" to l.t(R.string.pixel_skia)) else listOf("skia" to l.t(R.string.pixel_skia), "ddgr" to l.t(R.string.pixel_ddgr)),
+                    if (powerVR) "skia" else s[Settings.PIXEL_ENGINE]) { set(Settings.PIXEL_ENGINE, it) }
                 switch(R.drawable.ic_layers, t(R.string.pixel_blur), t(R.string.pixel_blur_detail),
-                    s.on(Settings.PIXEL_BLUR), set = yes(Settings.PIXEL_BLUR))
+                    !powerVR && s.on(Settings.PIXEL_BLUR), enabled = !powerVR, set = yes(Settings.PIXEL_BLUR))
             }
             if (d.pc) { choice(R.drawable.ic_laptop_mac, t(R.string.size_of_the_desktop), listOf("480" to l.t(R.string.large_text), "600" to l.t(R.string.usual), "720" to l.t(R.string.wide), "840" to l.t(R.string.widest)), s[Settings.SIZE]) { set(Settings.SIZE, it) }
                 switch(R.drawable.ic_fullscreen, t(R.string.full_screen), t(R.string.also_beside_the_camera), s.on(Settings.FULL), set = yes(Settings.FULL)) }

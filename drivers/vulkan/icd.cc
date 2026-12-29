@@ -77,12 +77,27 @@ API VkResult x_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice p,const cha
 API VkResult x_vkCreateDevice(VkPhysicalDevice p,const VkDeviceCreateInfo*c,const VkAllocationCallbacks*a,VkDevice*o){ VkDeviceCreateInfo k=*c; const char**e=(const char**)calloc(k.enabledExtensionCount+16,sizeof(char*)); u32 n=0; for(u32 i=0;i<c->enabledExtensionCount;i++)if(!strstr(c->ppEnabledExtensionNames[i],"_OHOS_")&&!strstr(c->ppEnabledExtensionNames[i],"_HUAWEI_"))e[n++]=c->ppEnabledExtensionNames[i]; for(auto*s:need){ bool have=false; for(u32 i=0;i<n;i++)have|=!strcmp(e[i],s); if(!have)e[n++]=s; } VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ro{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
   if(gpu_backend()==msh_gpu::Backend::Android){
     const char *ext=VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME;
-    bool have=false;
-    for(u32 i=0;i<n;i++)have|=!strcmp(e[i],ext);
-    if(!have)e[n++]=ext;
-    if(!find(k.pNext,ro.sType)){
-      ro.pNext=(void*)k.pNext;ro.rasterizationOrderColorAttachmentAccess=VK_TRUE;k.pNext=&ro;
+    auto enumExt=I(vkEnumerateDeviceExtensionProperties);
+    u32 count=0; bool supported=false;
+    if(!enumExt(p,nullptr,&count,nullptr)&&count&&count<=4096){
+      auto*props=(VkExtensionProperties*)calloc(count,sizeof(VkExtensionProperties));
+      if(props){ if(!enumExt(p,nullptr,&count,props))for(u32 i=0;i<count;i++)supported|=!strcmp(props[i].extensionName,ext); free(props); }
     }
+    if(supported){
+      VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+      VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&features};
+      I(vkGetPhysicalDeviceFeatures2)(p,&f);
+      if(features.rasterizationOrderColorAttachmentAccess){
+        bool have=false;
+        for(u32 i=0;i<n;i++)have|=!strcmp(e[i],ext);
+        if(!have)e[n++]=ext;
+        if(!find(k.pNext,ro.sType)){
+          ro.pNext=(void*)k.pNext;ro.rasterizationOrderColorAttachmentAccess=VK_TRUE;k.pNext=&ro;
+        }
+      }
+    }
+    // Never invent ROAA support. Explicit unsupported guest requests are left
+    // intact so that the Android driver can reject them.
   }
   k.enabledExtensionCount=n; k.ppEnabledExtensionNames=e; tu_gdpa=I(vkGetDeviceProcAddr); VkResult r=I(vkCreateDevice)(p,&k,a,o); if(!r){ if(!dev0)dev0=*o; } else { LOG(6,"device: %{public}d",r); for(u32 i=0;i<n;i++)LOG(5,"asked for %{public}s",e[i]); } free(e); return r; }
 #include "blur.h"

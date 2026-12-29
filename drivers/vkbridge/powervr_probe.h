@@ -1,4 +1,5 @@
 #pragma once
+#include "powervr_image_probe.h"
 // An isolated real GPU test, before the guest runtime is started.
 // No unsupported extensions are enabled or fabricated.
 namespace msh_pvr {
@@ -24,17 +25,20 @@ static int probe(){
     if(vkEnumerateDeviceExtensionProperties(gpu,nullptr,&ec,ex.data()))return 2;
     auto has=[&](const char* s){for(uint32_t i=0;i<ec;i++)if(!strcmp(s,ex[i].extensionName))return true;return false;};
     const char* required[]={"VK_KHR_external_memory_fd","VK_EXT_external_memory_dma_buf","VK_EXT_image_drm_format_modifier",
-        "VK_KHR_external_semaphore_fd","VK_KHR_external_fence_fd","VK_KHR_push_descriptor","VK_EXT_rasterization_order_attachment_access"};
+        "VK_KHR_external_semaphore_fd","VK_KHR_external_fence_fd","VK_KHR_push_descriptor"};
     bool bridge=true;
     for(auto s:required){bool ok=has(s);printf("%s: %s\n",s,ok?"yes":"NO");bridge&=ok;}
     printf("AHardwareBuffer: %s\n",has("VK_ANDROID_external_memory_android_hardware_buffer")?"yes":"no");
     printf("external host pointer: %s\n",has("VK_EXT_external_memory_host")?"yes":"no");
+    bool roaa=false;
+    printf("VK_EXT_rasterization_order_attachment_access: %s\n",has("VK_EXT_rasterization_order_attachment_access")?"yes":"NO");
     if(has("VK_EXT_rasterization_order_attachment_access")){
         VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ro{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
         VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&ro};
         vkGetPhysicalDeviceFeatures2(gpu,&f);
-        bridge&=ro.rasterizationOrderColorAttachmentAccess==VK_TRUE;
+        roaa=ro.rasterizationOrderColorAttachmentAccess==VK_TRUE;
     }
+    printf("ROAA feature: %s; G5 uses experimental Skia, no DDGR blur\n",roaa?"yes":"NO");
     VkPhysicalDeviceMemoryProperties mp{};vkGetPhysicalDeviceMemoryProperties(gpu,&mp);
     for(uint32_t i=0;i<mp.memoryTypeCount;i++)printf("memory type %u flags=%x heap=%u\n",i,mp.memoryTypes[i].propertyFlags,mp.memoryTypes[i].heapIndex);
     fflush(stdout);
@@ -50,6 +54,10 @@ static int probe(){
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex=family;qi.queueCount=1;qi.pQueuePriorities=&priority;
     VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qi;
+    std::vector<const char*> enabled;
+    bool foreign=has("VK_EXT_queue_family_foreign");
+    if(bridge){for(auto s:required)enabled.push_back(s);if(foreign)enabled.push_back("VK_EXT_queue_family_foreign");}
+    dc.enabledExtensionCount=enabled.size();dc.ppEnabledExtensionNames=enabled.data();
     VkDevice d=VK_NULL_HANDLE;if(vkCreateDevice(gpu,&dc,nullptr,&d))return 2;
     VkQueue q;vkGetDeviceQueue(d,family,0,&q);
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bc.size=4096;bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;bc.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
@@ -81,9 +89,15 @@ static int probe(){
     }
     bool filled=true;for(unsigned i=0;i<1024;i++)filled&=((uint32_t*)data)[i]==0x6b75617au;
     vkUnmapMemory(d,m);vkDestroyFence(d,fence,nullptr);vkDestroyCommandPool(d,pool,nullptr);
-    vkDestroyBuffer(d,b,nullptr);vkFreeMemory(d,m,nullptr);vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);
-    printf("GPU fill/readback: %s\n",filled?"PASS":"FAIL");
-    printf("Existing guest image bridge: %s\n",bridge?"extension floor present; not fully verified":"BLOCKED (AHardwareBuffer image bridge not implemented)");
-    return !filled?2:bridge?0:3;
+    vkDestroyBuffer(d,b,nullptr);vkFreeMemory(d,m,nullptr);
+    printf("GPU fill/readback: %s\n",filled?"PASS":"FAIL");fflush(stdout);
+    if(!filled)return 2;
+    if(!bridge){puts("BLOCKED: required DMA-BUF or synchronization extensions missing");return 3;}
+    bool image=imageProbe(gpu,d,q,family,foreign);
+    printf("DMA-BUF image + Android CPU readback: %s\n",image?"PASS":"FAIL");fflush(stdout);
+    if(!image)return 3;
+    vkDestroyDevice(d,nullptr);vkDestroyInstance(inst,nullptr);
+    puts("Isolated image path passed; guest Skia boot remains experimental");
+    return 0;
 }
 }

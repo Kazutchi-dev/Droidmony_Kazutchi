@@ -21,5 +21,5 @@ fi
 if [ "${1:-all}" != guest ]; then
   N="$NDKBIN/aarch64-linux-android31-clang++"
   "$N" $I $C -shared "$G/spawn.cc" -nostdlib++ -ldl -llog -lvulkan -Wl,--no-undefined -Wl,-soname,libpixelspawn.so -o build/lib/libpixelspawn.so
-  "$N" $I $C -DPIXEL_VK_STATS=${PIXEL_VK_STATS:-0} -pie "$G/host.cc" -static-libstdc++ -lvulkan -llog -landroid -lz -pthread -o build/lib/libpixelvk.so
+  "$N" $I $C -DPIXEL_VK_STATS=${PIXEL_VK_STATS:-0} -pie "$G/host.cc" -static-libstdc++ -lvulkan -llog -landroid -ldl -lz -pthread -o build/lib/libpixelvk.so
 fi
