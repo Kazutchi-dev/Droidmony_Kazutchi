@@ -13,6 +13,11 @@ enum { ST_NATIVE_BUFFER=1000453001, ST_SWAPCHAIN_IMAGE=1000453002 }; // VK_OHOS_
 struct VkNativeBufferOHOS { VkStructureType sType; const void*pNext; BufferHandle*handle; };
 #define API static VKAPI_ATTR
 static PFN_vkGetInstanceProcAddr tu_gipa; static PFN_GetPhysicalDeviceProcAddr tu_gpdpa; static PFN_vkGetDeviceProcAddr tu_gdpa; static VkInstance inst; static VkDevice dev0;
+// Only enable implicit framebuffer-fetch flags on devices that actually enabled ROAA.
+static Lock roLock; static VkDevice roDevices[64];
+static bool roEnabled(VkDevice d){ roLock.lock(); bool yes=false; for(auto x:roDevices)yes|=x==d&&d!=VK_NULL_HANDLE; roLock.unlock(); return yes; }
+static void roRemember(VkDevice d){ roLock.lock(); for(auto&x:roDevices)if(x==d||!x){ x=d; break; } roLock.unlock(); }
+static void roForget(VkDevice d){ roLock.lock(); for(auto&x:roDevices)if(x==d)x=VK_NULL_HANDLE; roLock.unlock(); }
 static bool load(){ static bool ok=[]{
   const char *path=msh_gpu::library(gpu_backend());
   if(!path){ LOG(6,"no available GPU driver for this device"); return false; }
@@ -35,12 +40,16 @@ typedef BufferHandle*(*gethandle_t)(const void*); static BufferHandle*handle_of(
 static u32 fd_types(VkDevice d,int fd){ VkMemoryFdPropertiesKHR p={VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,nullptr,0}; auto f=D(vkGetMemoryFdPropertiesKHR); return f&&!f(d,VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,fd,&p)?p.memoryTypeBits:0; }
 static VkResult import(VkDevice d,int fd,const void*next,VkDeviceMemory*o,VkImage image=VK_NULL_HANDLE){
   off_t n=lseek(fd,0,SEEK_END); u32 bits=fd_types(d,fd);
+  auto*existing=(const VkMemoryDedicatedAllocateInfo*)find(next,VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
+  if(!image&&existing)image=existing->image;
   if(image){
     VkMemoryRequirements req{};
     D(vkGetImageMemoryRequirements)(d,image,&req);
     if(n<=0||(u64)n<req.size)return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     bits&=req.memoryTypeBits;
   }
+  VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,next,image,VK_NULL_HANDLE};
+  if(image&&!existing&&gpu_backend()==msh_gpu::Backend::Android)next=&dedicated;
   int c=fcntl(fd,F_DUPFD_CLOEXEC,0); if(n<=0||!bits||c<0){ if(c>=0)close(c); return VK_ERROR_INVALID_EXTERNAL_HANDLE; } VkImportMemoryFdInfoKHR im={VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,next,VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,c}; VkMemoryAllocateInfo a={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,&im,(VkDeviceSize)n,(u32)__builtin_ctz(bits)}; VkResult r=D(vkAllocateMemory)(d,&a,nullptr,o); if(r){ close(c); LOG(6,"import of %{public}lld bytes: %{public}d",(long long)n,r); } return r; }
 API VkResult x_vkAllocateMemory(VkDevice d,const VkMemoryAllocateInfo*a,const VkAllocationCallbacks*c,VkDeviceMemory*o){ if(auto*im=(const VkImportNativeBufferInfoOHOS*)find(a->pNext,VK_STRUCTURE_TYPE_IMPORT_NATIVE_BUFFER_INFO_OHOS)){ BufferHandle*h=handle_of(im->buffer); if(!h)return VK_ERROR_INVALID_EXTERNAL_HANDLE; Without w(a->pNext); return import(d,h->fd,w.head,o); } Without w(a->pNext); VkMemoryAllocateInfo k=*a; k.pNext=w.head; return D(vkAllocateMemory)(d,&k,c,o); }
 // ---- pictures ----
@@ -99,7 +108,11 @@ API VkResult x_vkCreateDevice(VkPhysicalDevice p,const VkDeviceCreateInfo*c,cons
     // Never invent ROAA support. Explicit unsupported guest requests are left
     // intact so that the Android driver can reject them.
   }
-  k.enabledExtensionCount=n; k.ppEnabledExtensionNames=e; tu_gdpa=I(vkGetDeviceProcAddr); VkResult r=I(vkCreateDevice)(p,&k,a,o); if(!r){ if(!dev0)dev0=*o; } else { LOG(6,"device: %{public}d",r); for(u32 i=0;i<n;i++)LOG(5,"asked for %{public}s",e[i]); } free(e); return r; }
+  bool roOn=false; for(u32 t=0;t<n;t++)roOn|=!strcmp(e[t],VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)||!strcmp(e[t],"VK_ARM_rasterization_order_attachment_access");
+  auto*rf=(const VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT*)find(k.pNext,ro.sType);
+  roOn=roOn&&rf&&rf->rasterizationOrderColorAttachmentAccess;
+  k.enabledExtensionCount=n; k.ppEnabledExtensionNames=e; tu_gdpa=I(vkGetDeviceProcAddr); VkResult r=I(vkCreateDevice)(p,&k,a,o); if(!r){ if(!dev0)dev0=*o; if(roOn)roRemember(*o); if(gpu_backend()==msh_gpu::Backend::Android)LOG(4,"ROAA enabled: %{public}d",roOn); } else { LOG(6,"device: %{public}d",r); for(u32 i=0;i<n;i++)LOG(5,"asked for %{public}s",e[i]); } free(e); return r; }
+API void x_vkDestroyDevice(VkDevice d,const VkAllocationCallbacks*a){ roForget(d); auto f=(PFN_vkDestroyDevice)tu_gdpa(d,"vkDestroyDevice"); f(d,a); }
 #include "blur.h"
 // ---- entry points ----
 // A shader that reads the pixel it draws over (an input attachment that is also the target): DDGR counts the edges of its paths that way, triangle over triangle.
@@ -107,7 +120,7 @@ API VkResult x_vkCreateDevice(VkPhysicalDevice p,const VkDeviceCreateInfo*c,cons
 static VkShaderModule fetchers[256]; static struct Cnt{ int v; void operator++(int){ __atomic_add_fetch(&v,1,__ATOMIC_ACQ_REL); } void operator--(int){ __atomic_sub_fetch(&v,1,__ATOMIC_ACQ_REL); } operator int(){ return __atomic_load_n(&v,__ATOMIC_ACQUIRE); } } nfetch;
 API VkResult x_vkCreateShaderModule(VkDevice d,const VkShaderModuleCreateInfo*c,const VkAllocationCallbacks*a,VkShaderModule*o){ VkResult r=D(vkCreateShaderModule)(d,c,a,o); if(!r)for(size_t i=5;i+1<c->codeSize/4&&c->pCode[i]==0x20011;i+=2)if(c->pCode[i+1]==40){ for(auto&f:fetchers){ VkShaderModule z=VK_NULL_HANDLE; if(__atomic_compare_exchange_n(&f,&z,*o,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){ nfetch++; break; } } break; } return r; }
 API void x_vkDestroyShaderModule(VkDevice d,VkShaderModule m,const VkAllocationCallbacks*a){ if(m&&nfetch)for(auto&f:fetchers)if(__atomic_load_n(&f,__ATOMIC_ACQUIRE)==m){ __atomic_store_n(&f,(VkShaderModule)VK_NULL_HANDLE,__ATOMIC_RELEASE); nfetch--; } D(vkDestroyShaderModule)(d,m,a); }
-API VkResult x_vkCreateGraphicsPipelines(VkDevice d,VkPipelineCache pc,u32 n,const VkGraphicsPipelineCreateInfo*ci,const VkAllocationCallbacks*a,VkPipeline*o){ if(!nfetch||n>16)return D(vkCreateGraphicsPipelines)(d,pc,n,ci,a,o); VkGraphicsPipelineCreateInfo k[16]; VkPipelineColorBlendStateCreateInfo b[16]; for(u32 i=0;i<n;i++){ k[i]=ci[i]; bool reads=false; for(u32 j=0;j<k[i].stageCount;j++)if(k[i].pStages[j].stage==VK_SHADER_STAGE_FRAGMENT_BIT&&k[i].pStages[j].module)for(auto&f:fetchers)reads|=__atomic_load_n(&f,__ATOMIC_ACQUIRE)==k[i].pStages[j].module; if(reads&&k[i].pColorBlendState){ b[i]=*k[i].pColorBlendState; b[i].flags|=VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT; k[i].pColorBlendState=&b[i]; } } return D(vkCreateGraphicsPipelines)(d,pc,n,k,a,o); }
+API VkResult x_vkCreateGraphicsPipelines(VkDevice d,VkPipelineCache pc,u32 n,const VkGraphicsPipelineCreateInfo*ci,const VkAllocationCallbacks*a,VkPipeline*o){ if(!nfetch||n>16||(gpu_backend()==msh_gpu::Backend::Android&&!roEnabled(d)))return D(vkCreateGraphicsPipelines)(d,pc,n,ci,a,o); VkGraphicsPipelineCreateInfo k[16]; VkPipelineColorBlendStateCreateInfo b[16]; for(u32 i=0;i<n;i++){ k[i]=ci[i]; bool reads=false; for(u32 j=0;j<k[i].stageCount;j++)if(k[i].pStages[j].stage==VK_SHADER_STAGE_FRAGMENT_BIT&&k[i].pStages[j].module)for(auto&f:fetchers)reads|=__atomic_load_n(&f,__ATOMIC_ACQUIRE)==k[i].pStages[j].module; if(reads&&k[i].pColorBlendState){ b[i]=*k[i].pColorBlendState; b[i].flags|=VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT; k[i].pColorBlendState=&b[i]; } } return D(vkCreateGraphicsPipelines)(d,pc,n,k,a,o); }
 
 // Smaller and smaller copies of a picture (its mip levels): DDGR halves the sides until both are 0, although a side is never less than 1. For a picture of 150 x 1250 the ninth level is asked for as 0 x 4.
 // Turnip takes the last column to be 0-1, the GPU writes 16384 pixels a row far behind the picture and hangs, and with it HarmonyOS' whole screen (the clock's list did it). A side of 0 becomes 1; what cannot be put right is left out.
@@ -121,8 +134,8 @@ struct Ent { const char*n; PFN_vkVoidFunction f; };
 static VKAPI_ATTR PFN_vkVoidFunction x_vkGetInstanceProcAddr(VkInstance,const char*n); static VKAPI_ATTR PFN_vkVoidFunction x_vkGetDeviceProcAddr(VkDevice,const char*n);
 // 0 for the renderer, because with a tile size it leaves out everything between several changed places and counts on an addition of Huawei's to keep it.
 // When the clock and the text cursor changed together, the box around both lost its icons, texts and windows.
-API void x_vkGetRenderAreaGranularity(VkDevice d,VkRenderPass p,VkExtent2D*g){ static int rs=-1; if(rs<0){ char b[256]; int f=open("/proc/self/cmdline",O_RDONLY|O_CLOEXEC),n=f<0?0:(int)read(f,b,255); if(f>=0)close(f); b[n>0?n:0]=0; rs=strstr(b,"render_service")!=nullptr; } if(rs)*g={0,0}; else D(vkGetRenderAreaGranularity)(d,p,g); }
-static const Ent mine[]={E(vkGetInstanceProcAddr),E(vkGetRenderAreaGranularity),E(vkGetDeviceProcAddr),E(vkCreateInstance),E(vkCreateDevice),E(vkEnumerateDeviceExtensionProperties),E(vkGetPhysicalDeviceImageFormatProperties2),{"vkGetPhysicalDeviceImageFormatProperties2KHR",(PFN_vkVoidFunction)x_vkGetPhysicalDeviceImageFormatProperties2},E(vkAllocateMemory),E(vkCreateImage),E(vkDestroyImage),E(vkBindImageMemory2),{"vkBindImageMemory2KHR",(PFN_vkVoidFunction)x_vkBindImageMemory2},E(vkCreateImageView),E(vkCreateSamplerYcbcrConversion),{"vkCreateSamplerYcbcrConversionKHR",(PFN_vkVoidFunction)x_vkCreateSamplerYcbcrConversion},
+API void x_vkGetRenderAreaGranularity(VkDevice d,VkRenderPass p,VkExtent2D*g){ static int rs=-1; if(rs<0){ char b[256]; int f=open("/proc/self/cmdline",O_RDONLY|O_CLOEXEC),n=f<0?0:(int)read(f,b,255); if(f>=0)close(f); b[n>0?n:0]=0; rs=strstr(b,"render_service")!=nullptr; } if(rs&&(gpu_backend()!=msh_gpu::Backend::Android||roEnabled(d)))*g={0,0}; else D(vkGetRenderAreaGranularity)(d,p,g); }
+static const Ent mine[]={E(vkGetInstanceProcAddr),E(vkGetRenderAreaGranularity),E(vkGetDeviceProcAddr),E(vkCreateInstance),E(vkCreateDevice),E(vkDestroyDevice),E(vkEnumerateDeviceExtensionProperties),E(vkGetPhysicalDeviceImageFormatProperties2),{"vkGetPhysicalDeviceImageFormatProperties2KHR",(PFN_vkVoidFunction)x_vkGetPhysicalDeviceImageFormatProperties2},E(vkAllocateMemory),E(vkCreateImage),E(vkDestroyImage),E(vkBindImageMemory2),{"vkBindImageMemory2KHR",(PFN_vkVoidFunction)x_vkBindImageMemory2},E(vkCreateImageView),E(vkCreateSamplerYcbcrConversion),{"vkCreateSamplerYcbcrConversionKHR",(PFN_vkVoidFunction)x_vkCreateSamplerYcbcrConversion},
  E(vkQueryHpsEffectTypeHUAWEI),E(vkGetBlurImageSizeHUAWEI),E(vkCmdDrawImageEffectHUAWEI),E(vkCmdBeginRenderPass),E(vkCmdBeginRenderPass2),{"vkCmdBeginRenderPass2KHR",(PFN_vkVoidFunction)x_vkCmdBeginRenderPass2},E(vkBeginCommandBuffer),E(vkEndCommandBuffer),E(vkCmdPushConstants),E(vkCreateRenderPass),E(vkCreateRenderPass2),{"vkCreateRenderPass2KHR",(PFN_vkVoidFunction)x_vkCreateRenderPass2},E(vkDestroyRenderPass),E(vkCmdBindPipeline),E(vkCmdSetViewport),E(vkCmdSetScissor),E(vkCreateShaderModule),E(vkDestroyShaderModule),E(vkCreateGraphicsPipelines),E(vkCmdBlitImage),E(vkCmdBlitImage2),{"vkCmdBlitImage2KHR",(PFN_vkVoidFunction)x_vkCmdBlitImage2},E(vkGetNativeBufferPropertiesOHOS),E(vkGetMemoryNativeBufferOHOS),E(vkGetSwapchainGrallocUsageOHOS),E(vkAcquireImageOHOS),E(vkQueueSignalReleaseImageOHOS),E(vkSetFrontWindowStatusHUAWEI)};
 static PFN_vkVoidFunction look(const char*n){ for(auto&e:mine)if(!strcmp(e.n,n))return e.f; return nullptr; }
 static VKAPI_ATTR PFN_vkVoidFunction x_vkGetInstanceProcAddr(VkInstance i,const char*n){ if(!n||!load())return nullptr; if(auto f=look(n))return f; return tu_gipa(i,n); }

@@ -324,6 +324,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
               .redirectErrorStream(true).redirectOutput(probeLog).start();
           boolean exited = probe.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
           if (!exited) probe.destroyForcibly();
+          if (exited && probe.exitValue() == 0) android.util.Log.i("msh", "PowerVR isolated checks passed");
           if (!exited || probe.exitValue() != 0) {
             String details = exited ? Store.read(probeLog) : "PowerVR probe timed out";
             android.util.Log.e("msh", details);

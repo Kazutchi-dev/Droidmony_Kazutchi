@@ -45,33 +45,22 @@ jobs:
       PIXEL_GPU_ONLY: '1'
       PVR_VERSION_CODE: ${{ github.run_number }}
     steps:
-      - name: Reuse verified run 4 intermediate (workflow-only correction)
-        if: ${{ github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: internal-ci-intermediate-do-not-install
-          run-id: 52454236757
-          github-token: ${{ github.token }}
-          path: build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
         with:
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
         with:
           distribution: temurin
           java-version: 21
       - name: Repository and memory policy checks
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
         run: |
           sh tools/check.sh
           c++ -std=c++17 -Wall -Wextra -Werror tests/powervr_policy_test.cc -o /tmp/powervr-policy
           /tmp/powervr-policy
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/powervr_coherent_test.cc -o /tmp/powervr-coherent
+          /tmp/powervr-coherent
       - uses: ./.github/actions/parts
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
       - name: Matching Vulkan registry and headers
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
         run: |
           git init -q "$RUNNER_TEMP/vulkan-headers"
           git -C "$RUNNER_TEMP/vulkan-headers" fetch --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git refs/tags/v1.4.341
@@ -81,7 +70,6 @@ jobs:
           cp "$RUNNER_TEMP/vulkan-headers/registry/vk.xml" build/sysroot/vulkan/registry/
           echo '006807a47518e9ab23ecf7f4c95d936aab477a20d27a9a7ac23cedefb7210178  build/sysroot/vulkan/registry/vk.xml' | sha256sum -c -
       - name: Build Android Vulkan bridge and APK
-        if: ${{ !(github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') }}
         run: |
           sh drivers/vkbridge/build.sh
           sh tests/pixel/check.sh
@@ -166,7 +154,7 @@ jobs:
           PY
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           "$AAPT2" dump badging release/droidmony.apk > release/package-info.txt
-          PVR_EXPECTED_VERSION=${{ (github.event_name == 'push' && github.run_number == 5 && github.event.before == '3a1c877b50ce9900866a359aa1c231c9aa6fb94e') && '4' || github.run_number }} python3 - <<'PY'
+          PVR_EXPECTED_VERSION=${{ github.run_number }} python3 - <<'PY'
           import os, re, pathlib
           report = pathlib.Path("release/package-info.txt").read_text()
           line = next((x for x in report.splitlines() if x.startswith("package:")), "")

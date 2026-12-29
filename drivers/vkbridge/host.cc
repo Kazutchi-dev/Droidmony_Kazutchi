@@ -18,6 +18,7 @@
 #include "cache.h"
 #include "handles.h"
 #include "powervr_policy.h"
+#include "coherent_shadow.h"
 #include "powervr_probe.h"
 static CompositorCache cache;
 static bool extension(const char*,bool);
@@ -44,6 +45,7 @@ struct Pages {
     int fd=-1;
     uint64_t size=0;
     void*cpu=MAP_FAILED;
+    void*shadow=MAP_FAILED;
     bool make(uint64_t n){
         if(!n||n>(2ull<<30))return false;
         size=n;
@@ -52,7 +54,12 @@ struct Pages {
         cpu=mmap(nullptr,n,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
         return cpu!=MAP_FAILED;
     }
+    bool makeShadow(){
+        shadow=mmap(nullptr,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        return shadow!=MAP_FAILED;
+    }
     ~Pages(){
+        if(shadow!=MAP_FAILED)munmap(shadow,size);
         if(cpu!=MAP_FAILED)munmap(cpu,size);
         if(fd>=0)close(fd);
     }
@@ -71,13 +78,16 @@ struct Allocation {
     bool direct() const {return !nativeMemory&&(type==cached||type==coherent);}
     bool automatic() const {return nativeMemory?msh_pvr::coherentHost(flags):type==coherent||type==0;}
     void copy(bool upload,VkDeviceSize start=0,VkDeviceSize bytes=VK_WHOLE_SIZE){
-        if(direct()||!gpu||!pages||start>=offset+length)return;
+        if(direct()||!gpu||!pages||start>=size||start>=offset+length)return;
         auto end=bytes>size-start?size:start+bytes;
         auto from=std::max(start,offset),to=std::min(end,offset+length);
         if(from>=to)return;
         auto*a=(uint8_t*)pages->cpu+(from-offset);
         auto*b=(uint8_t*)gpu+(from-offset);
-        if(upload)memcpy(b,a,to-from);else memcpy(a,b,to-from);
+        if(nativeMemory&&pages->shadow!=MAP_FAILED){
+            auto*s=(uint8_t*)pages->shadow+(from-offset);
+            msh_pvr::mergeCoherent(a,b,s,to-from,upload);
+        }else if(upload)memcpy(b,a,to-from);else memcpy(a,b,to-from);
     }
 };
 static std::mutex memoryLock;
@@ -326,7 +336,9 @@ struct Wire:Cursor {
         if(!size||size>a.size-off)return VK_ERROR_MEMORY_MAP_FAILED;
         if(!a.direct()){
             a.pages=std::make_unique<Pages>();
-            if(!a.pages->make(size))return VK_ERROR_OUT_OF_HOST_MEMORY;
+            if(!a.pages->make(size)||(a.nativeMemory&&a.automatic()&&!a.pages->makeShadow())){
+                a.pages.reset();return VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
         }
         int f=fcntl(a.pages->fd,F_DUPFD_CLOEXEC,3);
         if(f<0)return VK_ERROR_TOO_MANY_OBJECTS;
@@ -345,6 +357,8 @@ struct Wire:Cursor {
             VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
             range.memory=mem;range.offset=off;range.size=size;
             vkInvalidateMappedMemoryRanges(d,1,&range);
+        }else if(a.nativeMemory&&a.pages->shadow!=MAP_FAILED){
+            memcpy(a.pages->cpu,p,size);memcpy(a.pages->shadow,a.pages->cpu,size);
         }else a.copy(false);
         transfer=size;absolute=a.direct();
         return VK_SUCCESS;
