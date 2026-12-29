@@ -5,7 +5,7 @@ val pixelCpu = pixel && providers.gradleProperty("pixelCpu").orNull != "false"
 android {
     namespace = "moe.n4tsu.ash"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
-    defaultConfig { applicationId = "moe.n4tsu.ash"; minSdk = 31; targetSdk = 36; versionCode = 1; versionName = "0.1.0"; ndk { abiFilters += "arm64-v8a" } }
+    defaultConfig { applicationId = "moe.n4tsu.ash"; minSdk = 31; targetSdk = 36; versionCode = 2; versionName = "0.2.0"; ndk { abiFilters += "arm64-v8a" } }
     defaultConfig {
         manifestPlaceholders["appLabel"] = if (pixel && !pixelCpu) "Droidmony PVR" else if (pixel) "Droidmony Pixel" else "Droidmony"
         buildConfigField("boolean", "PIXEL_GRAPHICS", pixel.toString())
