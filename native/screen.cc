@@ -230,7 +230,7 @@ static int off;
 static void plain(int s,DMsg&m){ AHBDesc d; memset(&d,0,sizeof d); d.w=(u32)m.size; d.h=d.layers=1; d.format=0x21; d.usage=3|0x30|1u<<24; AHB*b=nullptr; int fd=-1,e=m.size&&m.size<1u<<31?AHardwareBuffer_allocate(&d,&b):-22; if(!e){ const NH*h=AHardwareBuffer_getNativeHandle(b); if(h&&h->numFds>0)fd=h->data[0]; } if(fd<0)LOG("%llu bytes: %d",(unsigned long long)m.size,e); put(s,m,D_HEAD,fd); if(b)AHardwareBuffer_release(b); }
 static void yuv_layout(int s,DMsg&m){
   using Query=bool(*)(u32,u32,u32,u32*,u32*,u64*,u64*);
-  static Query query=nullptr; static Lock lock; lock.lock();
+  static Query query=nullptr; static Lk lock; lock.lock();
   if(!query)if(void*l=dlopen("libpixelspawn.so",2))query=(Query)dlsym(l,"pixel_yuv_layout");
   auto f=query; lock.unlock();
   m.n=0;m.stride=0;m.seq=0;m.size=0;
