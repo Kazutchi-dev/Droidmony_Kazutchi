@@ -44,6 +44,8 @@ if [ "${1:-}" = --payload ]; then
         root/$d/libdisplay_composer_vdi_impl.z.so \
         root/$d/passthrough/indirect/libdisplay_buffer_vdi_impl.z.so \
         root/$d/passthrough/vulkan.msh.so root/$d/passthrough/vulkan.lvp.so root/$d/passthrough/vulkan.g4.so
+    javac -d "$scratch" tests/pixel/HelperReadyTest.java app/src/main/java/moe/n4tsu/ash/HelperReady.java
+    java -cp "$scratch" moe.n4tsu.ash.HelperReadyTest
     javac -d "$scratch" tests/pixel/GuestLivenessTest.java app/src/main/java/moe/n4tsu/ash/GuestLiveness.java
     java -cp "$scratch" moe.n4tsu.ash.GuestLivenessTest "$scratch"
     javac -d "$scratch" tests/pixel/PixelPanelTest.java app/src/main/java/moe/n4tsu/ash/PixelPanel.java

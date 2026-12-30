@@ -27,6 +27,13 @@ jobs:
             clang++ -std=c++17 -pthread -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined "tests/${test}_test.cc" -o "/tmp/${test}-san"
             timeout 60 "/tmp/${test}-san"
           done
+      - name: Native helper readiness and complete ARM64 runtime build
+        run: |
+          mkdir -p /tmp/msh-ready
+          javac -d /tmp/msh-ready tests/pixel/HelperReadyTest.java app/src/main/java/moe/n4tsu/ash/HelperReady.java
+          timeout 30 java -cp /tmp/msh-ready moe.n4tsu.ash.HelperReadyTest
+          LLD=$(command -v ld.lld) sh runtime/build.sh
+          readelf -h build/msh | grep -q AArch64
       - name: Compile guest vibrator driver against Linux host headers
         run: |
           clang++ -std=c++20 -DSYSTEM_NEW -fno-sized-deallocation -fno-exceptions -fno-rtti -Idrivers -Iprotocol -O2 -c drivers/vibrator/vibrator.cc -o /tmp/vibrator.o
