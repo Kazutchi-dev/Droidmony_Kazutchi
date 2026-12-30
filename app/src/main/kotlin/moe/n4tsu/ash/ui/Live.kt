@@ -26,7 +26,7 @@ class Live(private val c: Context) {
     var news by mutableStateOf(false)
     /** `wanted`: the user asks. At the start of the app a version that was put off does not come up again by itself. */
     suspend fun check(wanted: Boolean) { if (asked == Asked.BUSY) return; asked = Asked.BUSY
-        try { val l = withContext(Dispatchers.IO) { Updates.ask(c) }; updates = l; asked = Asked.DONE; val r = l.firstOrNull() ?: return; if (wanted) news = true else { withContext(Dispatchers.IO) { Updates.tell(c, r) }; if (Store.app(c)[droidmony.Settings.LATER] != "${r.version}") news = true } }
+        try { val l = withContext(Dispatchers.IO) { Updates.ask(c) }; updates = l; asked = Asked.DONE; val r = l.firstOrNull() ?: return; if (wanted) news = true else { withContext(Dispatchers.IO) { Updates.tell(c, r) }; if (Store.app(c)[droidmony.Settings.LATER] != "${r.label}") news = true } }
         catch (e: CancellationException) { asked = Asked.NOT; throw e } catch (e: Exception) { android.util.Log.w("msh", "updates", e); asked = Asked.FAILED } }
     val past = mutableStateMapOf<String, List<Meter.Sample>>()
     val sessions = mutableStateMapOf<String, Session>()

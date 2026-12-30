@@ -180,3 +180,50 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: sign
+    if: github.repository == 'Kazutchi-dev/Droidmony_Kazutchi' && github.ref == 'refs/heads/powervr-g5-bringup'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: droidmony-powervr-updateable
+          path: release
+      - name: Publish signed PowerVR update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum -c SHA256SUMS
+          tag="pvr-$GITHUB_RUN_NUMBER"
+          apk="droidmony-$tag.apk"
+          mv droidmony.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists"
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          ## 日本語
+          ### 新機能
+          - 設定からPVRの更新を確認し、検証済みAPKを上書きインストールできます。
+          ### 既知の問題
+          - Androidによるインストール確認が必要です。端末ごとの描画性能は別途ご確認ください。
+
+          ## English
+          ### New
+          - Check for PVR updates from Settings and install verified APKs in place.
+          ### Known issues
+          - Android requires installation confirmation. Rendering performance depends on the device.
+          NOTES
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Droidmony PVR $GITHUB_RUN_NUMBER" --notes-file notes.md "$apk" "$apk.sha256"
+          gh release edit "$tag" --draft=false
+          mkdir downloaded
+          gh release download "$tag" --dir downloaded --pattern "$apk" --pattern "$apk.sha256"
+          cmp "$apk.sha256" "downloaded/$apk.sha256"
+          (cd downloaded && sha256sum -c "$apk.sha256")

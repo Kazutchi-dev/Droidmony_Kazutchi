@@ -45,8 +45,30 @@ class Version private constructor(private val n: List<Int>) : Comparable<Version
 }
 
 /** A release on GitHub: its page, and the app in it (empty if there is none). */
-class Release(val version: Version, val text: String, val page: String, val apk: String, val size: Long) {
+class Release(val version: Version, val text: String, val page: String, val apk: String, val size: Long, val code: Long = 0, val digest: String = "", val published: String = "") {
+    val label get() = if (code > 0) "PVR $code" else version.toString()
     companion object {
+        const val PVR = "https://github.com/Kazutchi-dev/Droidmony_Kazutchi"
+        const val PVR_API = "https://api.github.com/repos/Kazutchi-dev/Droidmony_Kazutchi/releases?per_page=30"
+        fun pvr(answer: String): List<Release> = (Json.parse(answer) as? List<*> ?: error("Invalid release list")).mapNotNull { item ->
+            val r = item as? Map<*, *> ?: return@mapNotNull null
+            if (r["draft"] != false || r["prerelease"] != false) return@mapNotNull null
+            val tag = r["tag_name"] as? String ?: return@mapNotNull null
+            val code = tag.removePrefix("pvr-").toLongOrNull() ?: return@mapNotNull null
+            if (code !in 28L..2100000000L || tag != "pvr-$code") return@mapNotNull null
+            val date = (r["published_at"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = "droidmony-pvr-$code.apk"
+            val assets = (r["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>() ?: return@mapNotNull null
+            fun asset(n: String) = assets.singleOrNull {
+                it["name"] == n && it["state"] == "uploaded" && it["browser_download_url"] == "$PVR/releases/download/$tag/$n"
+            }
+            val apk = asset(name) ?: return@mapNotNull null
+            if (asset("$name.sha256") == null) return@mapNotNull null
+            val digest = (apk["digest"] as? String)?.takeIf { Regex("sha256:[0-9a-f]{64}").matches(it) } ?: return@mapNotNull null
+            val size = (apk["size"] as? Num)?.text?.toLongOrNull()?.takeIf { it in 1L..134217728L } ?: return@mapNotNull null
+            Release(Version.of("0.0.0")!!, r["body"] as? String ?: "", "$PVR/releases/tag/$tag",
+                "$PVR/releases/download/$tag/$name", size, code, digest.removePrefix("sha256:"), date)
+        }.sortedByDescending { it.code }
         const val SOURCE = "https://github.com/NarYuki/Droidmony"
         const val ASK = "https://api.github.com/repos/NarYuki/Droidmony/releases?per_page=30"
         fun newer(answer: String, now: Version) = list(answer).filter { it.version > now }

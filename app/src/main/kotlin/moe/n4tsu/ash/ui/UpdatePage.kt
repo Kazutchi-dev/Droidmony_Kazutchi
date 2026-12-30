@@ -25,6 +25,10 @@ import java.util.Date
 
 /** What the newer versions bring, and the way to them. */
 @Composable fun UpdateDialog(all: List<Release>, close: () -> Unit) { val c = LocalContext.current; val r = all.firstOrNull() ?: return; val lang = Updates.language(c)
+    if (Updates.pvr) {
+        PvrUpdateDialog(r, close)
+        return
+    }
     AlertDialog(close, icon = { Art(R.drawable.ic_download, 56.dp) }, title = { Text(t(R.string.droidmony_is_available, r.version)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(20.dp)) {
         for (x in all) { val n = remember(x, lang) { Notes.read(x.text, lang) }; if (all.size > 1) Text(t(R.string.version_settings, x.version), Modifier.semantics { heading() }, MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMediumEmphasized); NotesText(n) } } },
         confirmButton = { Button({ web(c, r.apk.ifEmpty { r.page }); close() }, shapes = ButtonDefaults.shapes()) { Text(t(R.string.download)) } },
@@ -44,3 +48,53 @@ private val Changed.Area.text get() = when (this) { Changed.Area.RECOVERY -> R.s
         val f = s.files; if (f == null) Nothing(R.drawable.ic_description, t(R.string.no_list_of_files), t(R.string.which_files_an_upgrade_changes)) else if (f.isEmpty()) Nothing(R.drawable.ic_check_circle, t(R.string.no_file_has_changed), "")
         else Group(t(R.string.changed_system_files), t(R.string.apps_data_and_settings_were)) { for ((a, m) in f.groupBy { it.area }.entries.sortedWith(compareBy({ it.key == Changed.Area.RECOVERY }, { it.key }))) line(a.sign, l.t(a.text), m.joinToString("\n") { l.t(when (it.how) { Changed.How.ADDED -> R.string.file_added; Changed.How.CHANGED -> R.string.file_changed; Changed.How.REMOVED -> R.string.file_removed }, it.path.substringAfterLast('/')) }) }
     } } }
+
+@Composable private fun PvrUpdateDialog(r: Release, close: () -> Unit) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var bytes by remember { mutableLongStateOf(0) }
+    var began by remember { mutableLongStateOf(0) }
+    var error by remember { mutableStateOf("") }
+    var file by remember { mutableStateOf<java.io.File?>(null) }
+    val ja = Updates.language(c) == "ja"
+    fun words(j: String, en: String) = if (ja) j else en
+    val current = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
+    AlertDialog(onDismissRequest = { job?.cancel(); close() },
+        title = { Text("PVR $current → ${r.label}") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${r.published} · ${Meter.size(r.size)}")
+            NotesText(Notes.read(r.text, Updates.language(c)))
+            if (job != null) {
+                LinearProgressIndicator(progress = { (bytes.toFloat() / r.size).coerceIn(0f, 1f) })
+                val seconds = (android.os.SystemClock.elapsedRealtime() - began).coerceAtLeast(1) / 1000.0
+                val speed = (bytes / seconds).toLong().coerceAtLeast(1)
+                Text(if (bytes == r.size) words("検証中", "Verifying") else "${Meter.size(speed)}/s · ${(r.size - bytes) / speed}s")
+            }
+            if (file != null) Text(words("検証済み", "Verified"))
+            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        } },
+        confirmButton = {
+            Button(enabled = job == null, onClick = {
+                error = ""
+                bytes = 0
+                began = android.os.SystemClock.elapsedRealtime()
+                job = scope.launch {
+                    try {
+                        val verified = withContext(Dispatchers.IO) {
+                            PvrDownload.fetch(c, r) { bytes = it }
+                        }
+                        file = verified
+                        if (withContext(Dispatchers.IO) { Store.running().isNotEmpty() } || Installer.jobs.any { it.running }) {
+                            error = words("HarmonyOSを終了し、処理の完了を待ってから更新して下さい。", "Stop HarmonyOS and wait for active jobs to finish before installing.")
+                        } else PvrDownload.install(c, verified)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = words("更新できませんでした", "Update failed") + " · " + (e.localizedMessage ?: "")
+                    } finally { job = null }
+                }
+            }) { Text(if (file == null) words("ダウンロード", "Download") else words("インストール", "Install")) }
+        },
+        dismissButton = { TextButton(onClick = { job?.cancel(); close() }) { Text(t(R.string.cancel)) } })
+}
