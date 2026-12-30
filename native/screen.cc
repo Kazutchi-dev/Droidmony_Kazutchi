@@ -1,6 +1,7 @@
 // The Android side of the display: gives HarmonyOS memory that Android's compositor can show, and hands the finished pictures to it (SurfaceControl), so nothing
 // is copied between render_service and the screen. Built without the NDK: the few functions of the public libraries are declared here.
 #include "disp.h"
+#include "disp_packet.h"
 #include "vib.h"
 #include "vib_wire.h"
 #include "pcm_ring.h"
@@ -9,7 +10,7 @@
 extern "C" {
 void*dlopen(const char*,int); void*dlsym(void*,const char*);
 typedef __SIZE_TYPE__ size_t; typedef long ssize_t; struct iovec{ void*b; size_t n; }; struct msghdr{ void*name; u32 namelen; iovec*iov; size_t iovlen; void*control; size_t controllen; int flags; }; struct pollfd{ int fd; short ev,rev; };
-int socket(int,int,int); int bind(int,const void*,u32); int listen(int,int); int shutdown(int,int); int accept4(int,void*,u32*,int); ssize_t sendmsg(int,const msghdr*,int); ssize_t recvmsg(int,msghdr*,int); int poll(pollfd*,unsigned long,int); int close(int); int dup(int); int fstat(int,void*); int getsockopt(int,int,int,void*,u32*); u32 getuid(); int usleep(u32); int fcntl(int,int,...); int memfd_create(const char*,unsigned); int ftruncate(int,long); void*mmap(void*,size_t,int,int,int,long); int munmap(void*,size_t); long syscall(long,...); struct timespec{ long s,n; }; int clock_gettime(int,timespec*);
+int socket(int,int,int); int bind(int,const void*,u32); int listen(int,int); int shutdown(int,int); int accept4(int,void*,u32*,int); ssize_t send(int,const void*,size_t,int); ssize_t sendmsg(int,const msghdr*,int); ssize_t recvmsg(int,msghdr*,int); int poll(pollfd*,unsigned long,int); int close(int); int dup(int); int fstat(int,void*); int getsockopt(int,int,int,void*,u32*); u32 getuid(); int usleep(u32); int fcntl(int,int,...); int memfd_create(const char*,unsigned); int ftruncate(int,long); void*mmap(void*,size_t,int,int,int,long); int munmap(void*,size_t); long syscall(long,...); struct timespec{ long s,n; }; int clock_gettime(int,timespec*);
 void*memset(void*,int,size_t); void*memcpy(void*,const void*,size_t); size_t strlen(const char*); int*__errno(); int pthread_create(long*,const void*,void*(*)(void*),void*); int pthread_detach(long); int __android_log_print(int,const char*,const char*,...);
 struct ARect{ int l,t,r,b; }; struct AHB; struct AHBDesc{ u32 w,h,layers,format; u64 usage; u32 stride,r0; u64 r1; }; struct NH{ int version,numFds,numInts,data[]; };
 int AHardwareBuffer_allocate(const AHBDesc*,AHB**); void AHardwareBuffer_describe(const AHB*,AHBDesc*); void AHardwareBuffer_release(AHB*); const NH*AHardwareBuffer_getNativeHandle(const AHB*);
@@ -42,8 +43,26 @@ struct Buf{ u64 ino; AHB*b; u32 w,h; int pins; bool dead; Buf*next; }; static Bu
 static Buf*buf_get(u64 ino,int pin){ bl.lock(); Buf*b=bufs[ino&255]; while(b&&b->ino!=ino)b=b->next; if(b)b->pins+=pin; bl.unlock(); return b; }
 static void buf_drop(u64 ino,int pin,bool dead){ bl.lock(); for(Buf**p=&bufs[ino&255];*p;p=&(*p)->next)if((*p)->ino==ino){ Buf*b=*p; b->pins-=pin; b->dead|=dead; if(b->dead&&b->pins<=0){ *p=b->next; nbuf--; bl.unlock(); AHardwareBuffer_release(b->b); delete b; return; } break; } bl.unlock(); }
 void*operator new(size_t n){ extern void*malloc_(size_t)__asm__("malloc"); void*p=malloc_(n); memset(p,0,n); return p; } void operator delete(void*p)noexcept{ extern void free_(void*)__asm__("free"); free_(p); } void operator delete(void*p,size_t)noexcept{ operator delete(p); }
-static bool put(int s,const DMsg&m,size_t n,int fd,int how=0x4000){ iovec v={(void*)&m,n}; struct{ u64 len; int level,type; int fd,pad; }c={20,1,1,fd,0}; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; if(fd>=0){ h.control=&c; h.controllen=sizeof c; } return sendmsg(s,&h,how)==(ssize_t)n; }
-static int get(int s,DMsg&m,int*fds,int cap){ iovec v={&m,sizeof m}; alignas(8) u8 c[128]; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; h.control=c; h.controllen=sizeof c; ssize_t r=recvmsg(s,&h,0x40000000); if(r<(ssize_t)D_HEAD)return -1; int n=0; if(h.controllen>=16){ u64 len; memcpy(&len,c,8); int k=(int)(len-16)/4; for(int i=0;i<k;i++){ int f; memcpy(&f,c+16+4*i,4); if(n<cap)fds[n++]=f; else close(f); } } return n; }
+static bool put(int s,const DMsg&m,size_t n,int fd,int how=0x4000){
+  ssize_t r;
+  if(fd<0){ do r=send(s,&m,n,how); while(r<0&&*__errno()==4); }
+  else{
+    iovec v={(void*)&m,n};
+    struct{ u64 len; int level,type; int fd,pad; }c={20,1,1,fd,0};
+    msghdr h{}; h.iov=&v; h.iovlen=1; h.control=&c; h.controllen=sizeof c;
+    do r=sendmsg(s,&h,how); while(r<0&&*__errno()==4);
+  }
+  return r==(ssize_t)n;
+}
+static int get(int s,DMsg&m,int*fds,int cap){
+  iovec v={&m,sizeof m}; alignas(8) u8 c[128]; msghdr h; ssize_t r;
+  do{ h={}; h.iov=&v; h.iovlen=1; h.control=c; h.controllen=sizeof c; r=recvmsg(s,&h,0x40000000); }while(r<0&&*__errno()==4);
+  if(r<=0)return -1;
+  int n=msh_disp::takeFds(c,h.controllen<=sizeof c?h.controllen:sizeof c,fds,(unsigned)cap,[](int fd){close(fd);});
+  if(n<0)return -1;
+  if((h.flags&0x28)||!msh_disp::validRecord(m,(size_t)r)){while(n)close(fds[--n]);return -1;}
+  return n;
+}
 // ---- the screen ----
 static SC*root,*sc[D_MAXL]; static u64 onsc[D_MAXL]; static bool shown[D_MAXL]; static Lk sl; static int W,H,HZ=120,DPI=400; static int comp=-1; static u64 display_epoch,frames; static bool visible; static Lk cl;
 // Published and read under sl. Choreographer calls stay on its owner thread.

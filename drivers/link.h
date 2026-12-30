@@ -2,6 +2,7 @@
 // On Adreno, fences are KGSL sync files. Both Pixel backends waits for D_DONE.
 #pragma once
 #include "disp.h"
+#include "disp_packet.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -57,8 +58,30 @@ static u32 yuv_mode(const BufferHandle&h){
 }
 struct Ctx { int s=-1,kgsl=-1; u32 tl=0; u64 submits=0,done=0; }; static Ctx X; static Lock Xl;
 static u64 now(){ timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000ull+t.tv_nsec; }
-static bool d_send(int s,const DMsg&m,size_t n,const int*fds,int nf){ iovec v={(void*)&m,n}; alignas(8) char c[CMSG_SPACE(4*(D_MAXL+1))]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; if(nf){ memset(c,0,sizeof c); h.msg_control=c; h.msg_controllen=CMSG_SPACE(4*nf); cmsghdr*q=CMSG_FIRSTHDR(&h); q->cmsg_level=SOL_SOCKET; q->cmsg_type=SCM_RIGHTS; q->cmsg_len=CMSG_LEN(4*nf); memcpy(CMSG_DATA(q),fds,4*nf); } ssize_t r; do r=sendmsg(s,&h,MSG_NOSIGNAL); while(r<0&&errno==EINTR); return r==(ssize_t)n; }
-static bool d_recv(int s,DMsg&m,int*fd){ iovec v={&m,sizeof m}; alignas(8) char c[CMSG_SPACE(16)]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; h.msg_control=c; h.msg_controllen=sizeof c; ssize_t r; do r=recvmsg(s,&h,MSG_CMSG_CLOEXEC); while(r<0&&errno==EINTR); if(fd)*fd=-1; if(r<(ssize_t)D_HEAD)return false; for(cmsghdr*q=CMSG_FIRSTHDR(&h);q;q=CMSG_NXTHDR(&h,q))if(q->cmsg_type==SCM_RIGHTS){ int f; memcpy(&f,CMSG_DATA(q),4); if(fd)*fd=f; else close(f); } return true; }
+static bool d_send(int s,const DMsg&m,size_t n,const int*fds,int nf){
+  if(nf<0||nf>D_MAXL+1)return false;
+  ssize_t r;
+  if(!nf){do r=send(s,&m,n,MSG_NOSIGNAL);while(r<0&&errno==EINTR);}
+  else{
+    iovec v={(void*)&m,n}; alignas(8) char c[CMSG_SPACE(4*(D_MAXL+1))]={}; msghdr h{};
+    h.msg_iov=&v; h.msg_iovlen=1; h.msg_control=c; h.msg_controllen=CMSG_SPACE(4*nf);
+    cmsghdr*q=CMSG_FIRSTHDR(&h); q->cmsg_level=SOL_SOCKET; q->cmsg_type=SCM_RIGHTS; q->cmsg_len=CMSG_LEN(4*nf); memcpy(CMSG_DATA(q),fds,4*nf);
+    do r=sendmsg(s,&h,MSG_NOSIGNAL);while(r<0&&errno==EINTR);
+  }
+  return r==(ssize_t)n;
+}
+static bool d_recv(int s,DMsg&m,int*fd){
+  iovec v={&m,sizeof m}; alignas(8) char c[CMSG_SPACE(16)]; msghdr h; ssize_t r;
+  do{h={};h.msg_iov=&v;h.msg_iovlen=1;h.msg_control=c;h.msg_controllen=sizeof c;r=recvmsg(s,&h,MSG_CMSG_CLOEXEC);}while(r<0&&errno==EINTR);
+  if(fd)*fd=-1;
+  if(r<=0)return false;
+  int files[4]; int n=msh_disp::takeFds(c,h.msg_controllen<=sizeof c?h.msg_controllen:sizeof c,files,4,[](int f){close(f);});
+  if(n<0)return false;
+  bool ok=!(h.msg_flags&(MSG_TRUNC|MSG_CTRUNC))&&msh_disp::validRecord(m,(size_t)r)&&(!fd||n<=1);
+  if(ok&&fd&&n){*fd=files[0];return true;}
+  while(n)close(files[--n]);
+  return ok;
+}
 static int d_connect(){ int s=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0); if(s<0)return -1; sockaddr_un a; memset(&a,0,sizeof a); a.sun_family=AF_UNIX; strcpy(a.sun_path,MSHDISP); if(connect(s,(sockaddr*)&a,offsetof(sockaddr_un,sun_path)+strlen(MSHDISP)+1)){ close(s); return -1; } return s; }
 // Separate request socket: never race buffer allocation replies on X.s.
 static bool pvr_yuv_layout(u32 w,u32 h,u32 fmt,msh_yuv::Layout&out){
