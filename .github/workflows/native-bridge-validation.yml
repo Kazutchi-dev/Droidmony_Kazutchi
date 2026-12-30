@@ -19,7 +19,7 @@ jobs:
       - name: Native queue and display regression tests
         run: |
           set -eu
-          for test in display_lock wait_word vib_queue vib_wire listener_slot cadence pcm_ring disp_packet; do
+          for test in display_lock wait_word vib_queue vib_wire listener_slot cadence pcm_ring disp_packet transport; do
             clang++ -std=c++17 -pthread -Wall -Wextra -Werror -O2 "tests/${test}_test.cc" -o "/tmp/${test}"
             timeout 30 "/tmp/${test}"
           done

@@ -74,10 +74,10 @@ static bool d_recv(int s,DMsg&m,int*fd){
   iovec v={&m,sizeof m}; alignas(8) char c[CMSG_SPACE(16)]; msghdr h; ssize_t r;
   do{h={};h.msg_iov=&v;h.msg_iovlen=1;h.msg_control=c;h.msg_controllen=sizeof c;r=recvmsg(s,&h,MSG_CMSG_CLOEXEC);}while(r<0&&errno==EINTR);
   if(fd)*fd=-1;
-  if(r<=0)return false;
-  int files[4]; int n=msh_disp::takeFds(c,h.msg_controllen<=sizeof c?h.msg_controllen:sizeof c,files,4,[](int f){close(f);});
+  if(r<0)return false;
+  int files[4]; int n=msh_disp::finishRecord(m,(size_t)r,(h.msg_flags&(MSG_TRUNC|MSG_CTRUNC))!=0,c,h.msg_controllen<=sizeof c?h.msg_controllen:sizeof c,files,4,[](int f){close(f);});
   if(n<0)return false;
-  bool ok=!(h.msg_flags&(MSG_TRUNC|MSG_CTRUNC))&&msh_disp::validRecord(m,(size_t)r)&&(!fd||n<=1);
+  bool ok=!fd||n<=1;
   if(ok&&fd&&n){*fd=files[0];return true;}
   while(n)close(files[--n]);
   return ok;

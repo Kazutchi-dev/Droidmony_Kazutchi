@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <sys/wait.h>
 #include <time.h>
+#include <dirent.h>
 
 static uint64_t stamp(){
     timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);
@@ -17,6 +18,25 @@ int main(){
     auto*b=(uint8_t*)mmap(nullptr,wireBytes,PROT_READ|PROT_WRITE,MAP_SHARED,region,0);
     assert(b!=MAP_FAILED);
     auto& x=exchangeAt(b);
+    // The receiver must release rights even when the data part is empty.
+    // A descriptor-table count catches a leak after the failure return.
+    auto fdCount=[](){
+        DIR* d=opendir("/proc/self/fd");assert(d);unsigned n=0;
+        while(readdir(d))++n;
+        closedir(d);return n;
+    };
+    {
+        unsigned before=fdCount();
+        char byte=0;iovec i{&byte,0};msghdr m{};m.msg_iov=&i;m.msg_iovlen=1;
+        alignas(8) char a[CMSG_SPACE(sizeof(int))]={};
+        m.msg_control=a;m.msg_controllen=sizeof a;
+        auto*c=CMSG_FIRSTHDR(&m);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;c->cmsg_len=CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(c),&region,sizeof region);
+        assert(sendmsg(s[0],&m,0)==0);
+        Packet invalid{};Files received;
+        assert(!receivePacket(s[1],invalid,received)&&!received.count);
+        assert(fdCount()==before);
+    }
     // Check the fast path without relying on scheduler timing.
     Packet p{protocol,128,22,44};
     Files f;

@@ -37,4 +37,15 @@ inline bool validRecord(const DMsg& m,Size bytes){
     if(m.type==D_SHOW)return m.n<=D_MAXL&&bytes==D_HEAD+Size(m.n)*sizeof(DLayer);
     return true;
 }
+// Always consume received rights before interpreting the payload length.
+// A zero-byte SOCK_SEQPACKET record may carry real SCM_RIGHTS descriptors.
+template<class Close> int finishRecord(const DMsg& m,Size bytes,bool truncated,const void* control,Size controlBytes,int* out,unsigned cap,Close closeFd){
+    int n=takeFds(control,controlBytes,out,cap,closeFd);
+    if(n<0)return -1;
+    if(truncated||!validRecord(m,bytes)){
+        while(n)closeFd(out[--n]);
+        return -1;
+    }
+    return n;
+}
 }

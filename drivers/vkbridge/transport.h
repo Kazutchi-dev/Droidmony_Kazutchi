@@ -64,7 +64,7 @@ static bool receivePacket(int socket,Packet& p,Files& f){
     m.msg_control=ancillary;m.msg_controllen=sizeof ancillary;
     ssize_t n;
     do n=recvmsg(socket,&m,MSG_CMSG_CLOEXEC);while(n<0 && errno==EINTR);
-    if(n<=0)return false;
+    if(n<0)return false; // empty seqpacket may still carry SCM_RIGHTS
     for(auto*c=CMSG_FIRSTHDR(&m);c;c=CMSG_NXTHDR(&m,c)) {
         if(c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS || c->cmsg_len<CMSG_LEN(0))continue;
         unsigned count=(c->cmsg_len-CMSG_LEN(0))/sizeof(int);

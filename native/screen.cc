@@ -57,11 +57,8 @@ static bool put(int s,const DMsg&m,size_t n,int fd,int how=0x4000){
 static int get(int s,DMsg&m,int*fds,int cap){
   iovec v={&m,sizeof m}; alignas(8) u8 c[128]; msghdr h; ssize_t r;
   do{ h={}; h.iov=&v; h.iovlen=1; h.control=c; h.controllen=sizeof c; r=recvmsg(s,&h,0x40000000); }while(r<0&&*__errno()==4);
-  if(r<=0)return -1;
-  int n=msh_disp::takeFds(c,h.controllen<=sizeof c?h.controllen:sizeof c,fds,(unsigned)cap,[](int fd){close(fd);});
-  if(n<0)return -1;
-  if((h.flags&0x28)||!msh_disp::validRecord(m,(size_t)r)){while(n)close(fds[--n]);return -1;}
-  return n;
+  if(r<0)return -1;
+  return msh_disp::finishRecord(m,(size_t)r,(h.flags&0x28)!=0,c,h.controllen<=sizeof c?h.controllen:sizeof c,fds,(unsigned)cap,[](int fd){close(fd);});
 }
 // ---- the screen ----
 static SC*root,*sc[D_MAXL]; static u64 onsc[D_MAXL]; static bool shown[D_MAXL]; static Lk sl; static int W,H,HZ=120,DPI=400; static int comp=-1; static u64 display_epoch,frames; static bool visible; static Lk cl;
