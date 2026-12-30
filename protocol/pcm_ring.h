@@ -10,6 +10,13 @@ inline bool valid(u32 cap,u32 fb,Size bytes){
 }
 // Count is bounded by capacity at both endpoints. The mask is also
 // correct when the shared 32-bit frame counter wraps.
+// Publish only when a callback actually changes the shared state. Keep the
+// existing whole-period wake threshold, including drain and fill changes.
+struct Progress {bool publish,wake;};
+inline Progress playbackProgress(u32 oldRd,u32 rd,u32 oldFill,u32 fill,u32 have,u32 part,bool last){
+    bool progress=oldRd!=rd||oldFill!=fill;
+    return {progress,progress&&(last||fill>oldFill||(have<=fill&&part<=fill-have))};
+}
 struct Span {u32 at,first,second;};
 inline Span spans(u32 cap,u32 counter,u32 count){
     u32 at=counter&(cap-1), first=count<cap-at?count:cap-at;

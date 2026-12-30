@@ -22,5 +22,24 @@ int main(){
       }
     assert(!msh_pcm::valid(0,4,8192)&&!msh_pcm::valid(3,4,8192));
     assert(!msh_pcm::valid(1024,0,8192)&&!msh_pcm::valid(1024,4,4095));
-    printf("pcm_ring: %u bit-exact wrap, counter-overflow and frame-width cases passed\n",cases);
+    // A callback which emits only silence must not make a sleeping writer
+    // runnable. A genuine change still publishes before the futex wake.
+    unsigned signals=0;
+    for(u32 oldRd:{0u,1u,0xffffffffu})
+      for(u32 advance:{0u,1u,16u})
+        for(u32 oldFill:{32u,64u,128u})
+          for(u32 fill:{32u,64u,128u})
+            for(u32 have:{0u,16u,32u,64u,128u})
+              for(bool last:{false,true}){
+                auto result=msh_pcm::playbackProgress(oldRd,oldRd+advance,oldFill,fill,have,16,last);
+                bool changed=advance!=0||oldFill!=fill;
+                assert(result.publish==changed);
+                assert(result.wake==(changed&&(last||fill>oldFill||u64(have)+16<=fill)));
+                ++signals;
+              }
+    auto idle=msh_pcm::playbackProgress(5,5,64,64,0,16,false);
+    assert(!idle.publish&&!idle.wake);
+    auto drain=msh_pcm::playbackProgress(0xffffffffu,0,64,64,63,16,true);
+    assert(drain.publish&&drain.wake);
+    printf("pcm_ring: %u bit-exact wrap, counter-overflow and frame-width cases; %u notification cases passed\n",cases,signals);
 }

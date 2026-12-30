@@ -29,8 +29,8 @@ struct Pcm { int fd=-1; u32 rate=0,ch=0,fb=0,period=0,cap=0; DRing*r=nullptr; si
   // the microphone: exactly this many frames, or false when Android has none (no permission, or it stopped)
   bool read(u8*p,u32 frames){ if(!r)return false; const u8*d=(u8*)r+msh_pcm::dataOffset; int late=0; while(frames){ u32 t=__atomic_load_n(&r->tick,__ATOMIC_ACQUIRE),rd=r->rd,have=__atomic_load_n(&r->wr,__ATOMIC_ACQUIRE)-rd; if(__atomic_load_n(&r->dead,__ATOMIC_ACQUIRE))return false; if(!have){ pollfd q={fd,POLLIN,0}; if(!sleep_(t,100)&&(++late>4||poll(&q,1,0)>0)){ LOG(5,"no sound from the microphone"); return false; } continue; }
       if(have>cap)return false; late=0; u32 n=have<frames?have:frames; msh_pcm::read(p,d,cap,fb,rd,n); __atomic_store_n(&r->rd,rd+n,__ATOMIC_RELEASE); p+=(size_t)n*fb; frames-=n; } return true; }
-  u32 delay(){ return r&&rate?(u32)((u64)(__atomic_load_n(&r->fill,__ATOMIC_RELAXED)+r->hw)*1000/rate):60; } // ms from the driver to the loudspeaker
-  u32 queued(){ return r?r->wr-__atomic_load_n(&r->rd,__ATOMIC_ACQUIRE)+r->hw:0; }
-  void drain(){ if(!r)return; __atomic_store_n(&r->last,1,__ATOMIC_RELEASE); i64 e=ns()+300000000; while(r->wr!=__atomic_load_n(&r->rd,__ATOMIC_ACQUIRE)&&!r->dead&&ns()<e)sleep_(r->tick,20); __atomic_store_n(&r->last,0,__ATOMIC_RELEASE); }
+  u32 delay(){ return r&&rate?(u32)((u64)(__atomic_load_n(&r->fill,__ATOMIC_RELAXED)+__atomic_load_n(&r->hw,__ATOMIC_RELAXED))*1000/rate):60; } // ms from the driver to the loudspeaker
+  u32 queued(){ return r?__atomic_load_n(&r->wr,__ATOMIC_ACQUIRE)-__atomic_load_n(&r->rd,__ATOMIC_ACQUIRE)+__atomic_load_n(&r->hw,__ATOMIC_RELAXED):0; }
+  void drain(){ if(!r)return; __atomic_store_n(&r->last,1,__ATOMIC_RELEASE); i64 e=ns()+300000000; while(ns()<e){ u32 seen=__atomic_load_n(&r->tick,__ATOMIC_ACQUIRE); if(r->wr==__atomic_load_n(&r->rd,__ATOMIC_ACQUIRE)||__atomic_load_n(&r->dead,__ATOMIC_ACQUIRE))break; sleep_(seen,20); } __atomic_store_n(&r->last,0,__ATOMIC_RELEASE); }
   void drop(){ if(r)__atomic_store_n(&r->skip,r->wr,__ATOMIC_RELEASE),__atomic_add_fetch(&r->skips,1,__ATOMIC_RELEASE); }
   void prepare(){} };
