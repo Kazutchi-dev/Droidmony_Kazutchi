@@ -25,11 +25,12 @@ void*AChoreographer_getInstance(); void AChoreographer_postFrameCallback64(void*
 #define LOG(...) __android_log_print(4,"msh",__VA_ARGS__)
 #include "display_lock.h"
 #include "wait_word.h"
+#include "vib_queue.h"
 struct ScreenFutex {
   // ARM64 Linux futex syscall and the private wait/wake operations.
   static constexpr long number=98;
   static constexpr int waitPrivate=128,wakePrivate=129;
-  template<class T> static void wait(T* state,T value){ syscall(number,state,waitPrivate,value,nullptr); }
+  template<class T> static void wait(T* state,unsigned value){ syscall(number,state,waitPrivate,value,nullptr); }
   template<class T> static void wakeAll(T* state){ syscall(number,state,wakePrivate,0x7fffffff); }
   static void wake(unsigned* state){ syscall(number,state,wakePrivate,1); }
 };
@@ -261,39 +262,13 @@ static void yuv_layout(int s,DMsg&m){
   put(s,m,D_HEAD,-1);
 }
 // ---- vibrator: HarmonyOS' vibrator VDI sends VibMsg packets (protocol/vib.h); a daemon thread in Main.java reads them via vibNext() ----
-static Lk vl;
-static constexpr u32 vib_capacity=32;
-static VibMsg vib_queue[vib_capacity];
-static u32 vib_head,vib_count,vib_change,vib_conns;
-static void vib_changed(){
-  __atomic_add_fetch(&vib_change,1,__ATOMIC_RELEASE);
-  syscall(98,&vib_change,129,0x7fffffff,nullptr,nullptr,0);
-}
-static void vib_push(const VibMsg&q){
-  for(;;){
-    vl.lock();
-    if(vib_count<vib_capacity){
-      vib_queue[(vib_head+vib_count++)%vib_capacity]=q;
-      vib_changed(); vl.unlock(); return;
-    }
-    u32 change=__atomic_load_n(&vib_change,__ATOMIC_RELAXED);
-    vl.unlock();
-    syscall(98,&vib_change,128,change,nullptr,nullptr,0);
-  }
-}
+static msh_native::VibQueue<Lk,ScreenFutex,32> vib_queue;
+static u32 vib_conns;
+static void vib_push(const VibMsg&q){ vib_queue.push(q); }
 static void vib_serve(int s){ __atomic_add_fetch(&vib_conns,1,__ATOMIC_ACQ_REL); VibMsg q; for(;;){ iovec v={&q,sizeof q}; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; ssize_t r; do r=recvmsg(s,&h,0x40000000); while(r<0&&*__errno()==4); if(r<(ssize_t)sizeof q)break; vib_push(q); } if(__atomic_sub_fetch(&vib_conns,1,__ATOMIC_ACQ_REL)==0){ VibMsg stop; memset(&stop,0,sizeof stop); stop.op=VIB_STOP; vib_push(stop); } }
 J int Java_moe_n4tsu_ash_Main_vibNext(void**env,void*,void*out,int cap){
   VibMsg q;
-  for(;;){
-    vl.lock();
-    if(vib_count){
-      q=vib_queue[vib_head++%vib_capacity]; --vib_count;
-      vib_changed(); vl.unlock(); break;
-    }
-    u32 change=__atomic_load_n(&vib_change,__ATOMIC_RELAXED);
-    vl.unlock();
-    syscall(98,&vib_change,128,change,nullptr,nullptr,0);
-  }
+  vib_queue.pop(q);
   if(q.count>VIB_MAX_STEPS||q.overflow)return 0;
   int cnt=(int)q.count,len=8+cnt*3;
   if(cap<len||!out)return 0;
