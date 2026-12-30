@@ -441,14 +441,14 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     else v.vibrate(eff);
   }
   /** Forwards HarmonyOS vibrator requests (drivers/vibrator/vibrator.cc -> native/screen.cc) to Android's Vibrator. */
-  private static VibrationEffect envelope(Vibrator v, long[] times, int[] amps, int[] packet, int count) {
+  private static VibrationEffect envelope(Vibrator v, long[] times, int[] amps, int[] packet, int count, int first) {
     if (Build.VERSION.SDK_INT < 36 || !v.areEnvelopeEffectsSupported()) return null;
     var profile = v.getFrequencyProfile();
     var limits = v.getEnvelopeEffectInfo();
-    if (profile == null || limits == null || count > limits.getMaxSize()) return null;
+    if (profile == null || limits == null || times.length > limits.getMaxSize()) return null;
     var builder = new VibrationEffect.WaveformEnvelopeBuilder();
-    for (int i = 0; i < count; i++) {
-      float frequency = packet[8 + 2 * count + i];
+    for (int i = 0; i < times.length; i++) {
+      float frequency = packet[8 + 2 * count + first + i];
       if (frequency < profile.getMinFrequencyHz() || frequency > profile.getMaxFrequencyHz()
           || times[i] < limits.getMinControlPointDurationMillis()
           || times[i] > limits.getMaxControlPointDurationMillis() || amps[i] < 0) return null;
@@ -468,7 +468,10 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     synchronized (Main.class) { if (vibOn) return; vibOn = true; }
     Thread t = new Thread(() -> {
       int[] b = new int[8 + 1024 * 3];
+      try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY); }
+      catch (RuntimeException ignored) { }
       int activeSession = 0;
+      long lastDelayLog = 0;
       while (true) {
         int len = vibNext(b, b.length);
         if (len < 8) continue;
@@ -482,16 +485,14 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
             continue;
           }
           long sent = ((long)b[7] << 32) | (b[6] & 0xffffffffL);
-          long age = System.nanoTime() - sent;
-          if (sent != 0 && age >= 0 && age < 10_000_000_000L) {
-            long duration = dur;
-            if (op == 3 && cnt > 0 && cnt <= 1024 && len == 8 + cnt * 3) {
-              duration = 0;
-              for (int i = 0; i < cnt; i++) duration += b[8+i];
-            }
-            if (duration > 0 && age / 1_000_000 > duration + 50) continue;
+          long received = System.nanoTime();
+          long elapsedMs = sent > 0 && received >= sent ? (received - sent) / 1_000_000L : 0;
+          if (elapsedMs >= 25 && received - lastDelayLog >= 5_000_000_000L) {
+            android.util.Log.i("msh", "Haptic delivery: " + elapsedMs + " ms, op=" + op + ", segments=" + cnt);
+            lastDelayLog = received;
           }
-          activeSession = b[5];
+          if ((op == 1 || op == 2) && elapsedMs >= Math.max(32L, dur)) continue;
+          if (op == 1 || op == 2) activeSession = b[5];
           if (op == 1) {
             long ms = Math.max(1L, Math.min(60000L, dur & 0xffffffffL));
             int a = !ampOk || amp < 0 ? VibrationEffect.DEFAULT_AMPLITUDE : Math.max(1, Math.min(255, amp));
@@ -511,20 +512,32 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
               vibPlay(v, VibrationEffect.createPredefined(pre));
             }
           } else if (op == 3 && cnt > 0 && cnt <= 1024 && len == 8 + cnt * 3) {
-            long[] timings = new long[cnt];
-            int[] amps = new int[cnt];
+            int first = 0;
+            long skip = elapsedMs;
+            while (first < cnt && skip >= Integer.toUnsignedLong(b[8 + first])) {
+              skip -= Integer.toUnsignedLong(b[8 + first++]);
+            }
+            if (first == cnt) continue;
+            long[] timings = new long[cnt - first];
+            int[] amps = new int[timings.length];
             boolean any = false;
-            for (int i = 0; i < cnt; i++) {
-              timings[i] = Math.max(1L, Math.min(60000L, b[8 + i] & 0xffffffffL));
-              int a = b[8 + cnt + i];
-              if (a <= 0) amps[i] = 0;
-              else { amps[i] = ampOk ? Math.min(255, a) : VibrationEffect.DEFAULT_AMPLITUDE; any = true; }
+            for (int i = 0; i < timings.length; i++) {
+              int index = first + i;
+              timings[i] = Math.max(1L, Integer.toUnsignedLong(b[8 + index]) - (i == 0 ? skip : 0));
+              int strength = b[8 + cnt + index];
+              if (strength > 0) {
+                amps[i] = ampOk ? Math.min(255, strength) : VibrationEffect.DEFAULT_AMPLITUDE;
+                any = true;
+              }
             }
             if (any) {
-              VibrationEffect effect = envelope(v, timings, amps, b, cnt);
+              VibrationEffect effect = envelope(v, timings, amps, b, cnt, first);
               vibPlay(v, effect != null ? effect : VibrationEffect.createWaveform(timings, amps, -1));
+              activeSession = b[5];
+            } else if (b[5] == 0 || b[5] == activeSession) {
+              v.cancel();
+              activeSession = 0;
             }
-            else v.cancel();
           }
         } catch (RuntimeException e) { android.util.Log.w("msh", "vibrator: " + e); }
       }
