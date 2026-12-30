@@ -653,4 +653,7 @@
     <string name="error_of_the_preparation">起動の準備を完了できませんでした。</string>
     <string name="pip_short">PiP</string>
     <string name="picture_in_picture">ピクチャ・イン・ピクチャ</string>
+    <plurals name="begins_in_seconds">
+        <item quantity="other">あと%1$s秒で始まります</item>
+    </plurals>
 </resources>

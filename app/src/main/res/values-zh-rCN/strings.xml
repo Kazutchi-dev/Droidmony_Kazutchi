@@ -653,4 +653,7 @@
     <string name="the_first_program_did_not">HarmonyOS的第一个程序在系统启动之前就已退出。应用和数据仍完整保留。</string>
     <string name="an_error_came_up_before">准备启动HarmonyOS时发生错误。应用和数据仍完整保留。</string>
     <string name="error_of_the_preparation">未能完成启动准备。</string>
+    <plurals name="begins_in_seconds">
+        <item quantity="other">%1$s秒后开始</item>
+    </plurals>
 </resources>

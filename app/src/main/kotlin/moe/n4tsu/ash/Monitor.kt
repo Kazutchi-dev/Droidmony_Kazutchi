@@ -65,7 +65,7 @@ class Monitor(private val c: Context, private val id: String, private val frames
             lastStage = stage
             android.util.Log.i("msh", "Pixel stage=$stage elapsedMs=${now - since}")
         }
-        took.putIfAbsent(stage, now - since); if (!over) Running.tell(c, stage)
+        took.putIfAbsent(stage, now - since); if (!over) Running.tell(c, stage, null)
         if (seen) measure(now, pids)
         val sleeps = Main.asleep() != 0; if (sleeps && !slept) Main.now?.keep(true); slept = sleeps
         val s = droidmony.State(stage, since, took.toMap(), last, sleeps); val t = s.toString()

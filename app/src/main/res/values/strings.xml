@@ -705,4 +705,8 @@
     <string name="the_first_program_did_not">HarmonyOS\' first program ended before the system was running. Apps and data are still there.</string>
     <string name="an_error_came_up_before">An error came up while the start of HarmonyOS was being prepared. Apps and data are still there.</string>
     <string name="error_of_the_preparation">The preparation could not be finished.</string>
+    <plurals name="begins_in_seconds">
+        <item quantity="one">Begins in %1$s second</item>
+        <item quantity="other">Begins in %1$s seconds</item>
+    </plurals>
 </resources>
