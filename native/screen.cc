@@ -2,6 +2,7 @@
 // is copied between render_service and the screen. Built without the NDK: the few functions of the public libraries are declared here.
 #include "disp.h"
 #include "vib.h"
+#include "vib_wire.h"
 #include "cadence.h"
 #define J extern "C" __attribute__((visibility("default")))
 extern "C" {
@@ -265,7 +266,23 @@ static void yuv_layout(int s,DMsg&m){
 static msh_native::VibQueue<Lk,ScreenFutex,32> vib_queue;
 static u32 vib_conns;
 static void vib_push(const VibMsg&q){ vib_queue.push(q); }
-static void vib_serve(int s){ __atomic_add_fetch(&vib_conns,1,__ATOMIC_ACQ_REL); VibMsg q; for(;;){ iovec v={&q,sizeof q}; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; ssize_t r; do r=recvmsg(s,&h,0x40000000); while(r<0&&*__errno()==4); if(r<(ssize_t)sizeof q)break; vib_push(q); } if(__atomic_sub_fetch(&vib_conns,1,__ATOMIC_ACQ_REL)==0){ VibMsg stop; memset(&stop,0,sizeof stop); stop.op=VIB_STOP; vib_push(stop); } }
+static void vib_serve(int s,u32 version){
+  __atomic_add_fetch(&vib_conns,1,__ATOMIC_ACQ_REL);
+  if(version==msh_vib::compactVersion){
+    DMsg reply{}; reply.type=D_VIBRATOR; reply.n=version;
+    put(s,reply,D_HEAD,-1,0x4040);
+  }
+  VibMsg q;
+  for(;;){
+    iovec v={&q,sizeof q}; msghdr h{}; h.iov=&v; h.iovlen=1;
+    ssize_t r; do r=recvmsg(s,&h,0x40000000); while(r<0&&*__errno()==4);
+    if(r<=0)break;
+    // MSG_TRUNC and MSG_CTRUNC: never read an incomplete record.
+    if((h.flags&0x28)||!msh_vib::unpack(q,(size_t)r))break;
+    vib_push(q);
+  }
+  if(__atomic_sub_fetch(&vib_conns,1,__ATOMIC_ACQ_REL)==0){ VibMsg stop{}; stop.op=VIB_STOP; vib_push(stop); }
+}
 J int Java_moe_n4tsu_ash_Main_vibNext(void**env,void*,void*out,int cap){
   VibMsg q;
   vib_queue.pop(q);
@@ -279,7 +296,7 @@ J int Java_moe_n4tsu_ash_Main_vibNext(void**env,void*,void*out,int cap){
   ((void(*)(void*,void*,int,int,const int*))((void**)*env)[211])(env,out,0,len,b);
   return len;
 }
-static void*serve(void*p){ DTimeline*timeline=nullptr; u64 epoch=0; bool strict=false; int s=(int)(long)p; DMsg*m=new DMsg; Snd*snd=nullptr; int fds[D_MAXL+1]; for(;;){ int n=get(s,*m,fds,D_MAXL+1); if(n<0)break; if(m->type==D_ALLOC)alloc(s,*m); else if(m->type==D_PLAIN)plain(s,*m); else if(m->type==D_YUV_LAYOUT)yuv_layout(s,*m); else if(m->type==D_POWER){ if(m->n&&!__atomic_load_n(&off,__ATOMIC_ACQUIRE))let_go(__atomic_exchange_n(&slept,hold(),__ATOMIC_ACQ_REL)); __atomic_store_n(&off,int(m->n!=0),__ATOMIC_RELEASE); LOG("HarmonyOS' screen: %s",m->n?"off":"on"); } else if(m->type==D_AUDIO||m->type==D_MIC){ sound_end(snd); snd=sound(s,*m); } else if(m->type==D_CAMERA){ static void(*go)(int); if(!go)if(void*l=dlopen("libcam.so",2))go=(void(*)(int))dlsym(l,"cam_serve"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s); break; } else if(m->type==D_VIBRATOR){ for(int i=0;i<n;i++)close(fds[i]); vib_serve(s); break; } else if(m->type==D_VULKAN){
+static void*serve(void*p){ DTimeline*timeline=nullptr; u64 epoch=0; bool strict=false; int s=(int)(long)p; DMsg*m=new DMsg; Snd*snd=nullptr; int fds[D_MAXL+1]; for(;;){ int n=get(s,*m,fds,D_MAXL+1); if(n<0)break; if(m->type==D_ALLOC)alloc(s,*m); else if(m->type==D_PLAIN)plain(s,*m); else if(m->type==D_YUV_LAYOUT)yuv_layout(s,*m); else if(m->type==D_POWER){ if(m->n&&!__atomic_load_n(&off,__ATOMIC_ACQUIRE))let_go(__atomic_exchange_n(&slept,hold(),__ATOMIC_ACQ_REL)); __atomic_store_n(&off,int(m->n!=0),__ATOMIC_RELEASE); LOG("HarmonyOS' screen: %s",m->n?"off":"on"); } else if(m->type==D_AUDIO||m->type==D_MIC){ sound_end(snd); snd=sound(s,*m); } else if(m->type==D_CAMERA){ static void(*go)(int); if(!go)if(void*l=dlopen("libcam.so",2))go=(void(*)(int))dlsym(l,"cam_serve"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s); break; } else if(m->type==D_VIBRATOR){ for(int i=0;i<n;i++)close(fds[i]); vib_serve(s,m->n); break; } else if(m->type==D_VULKAN){
     for(int i=0;i<n;i++)close(fds[i]);
     static void(*start)(int,u64);
     if(!start)if(void*l=dlopen("libpixelspawn.so",2))start=(decltype(start))dlsym(l,"pixel_spawn");

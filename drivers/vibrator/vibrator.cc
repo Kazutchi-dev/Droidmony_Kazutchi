@@ -3,6 +3,7 @@
 #include "link.h"
 #include "ohos.h"
 #include "vib.h"
+#include "vib_wire.h"
 #define LOG(l,...) HiLogPrint(3,l,0xD001400,"mshvib",__VA_ARGS__)
 enum { OK=0, FAIL=-1 };
 
@@ -47,6 +48,7 @@ static_assert(sizeof(HdfWaveInformation)==24);
 
 // ---- Android bridge over MSHDISP ----
 static int vib_fd=-1;
+static bool vib_compact;
 static pthread_mutex_t vib_m=PTHREAD_MUTEX_INITIALIZER;
 static u64 end_ns=0;
 
@@ -58,15 +60,23 @@ static int vib_connect(){
   int cr;
   do cr=connect(s,(sockaddr*)&u,offsetof(sockaddr_un,sun_path)+strlen(MSHDISP)+1); while(cr<0&&errno==EINTR);
   if(cr){ close(s); return -1; }
-  DMsg m; memset(&m,0,D_HEAD); m.type=D_VIBRATOR;
+  DMsg m; memset(&m,0,D_HEAD); m.type=D_VIBRATOR; m.n=msh_vib::compactVersion;
   ssize_t sr;
   do sr=send(s,&m,D_HEAD,MSG_NOSIGNAL); while(sr<0&&errno==EINTR);
   if(sr!=(ssize_t)D_HEAD){ close(s); return -1; }
+  // Older hosts do not answer. Keep the same socket and use full records.
+  vib_compact=false;
+  pollfd p={s,POLLIN,0};
+  if(poll(&p,1,100)>0&&(p.revents&POLLIN)){
+    DMsg reply{};
+    ssize_t n=recv(s,&reply,D_HEAD,MSG_DONTWAIT);
+    vib_compact=n==(ssize_t)D_HEAD&&reply.type==D_VIBRATOR&&reply.n==msh_vib::compactVersion;
+  }
   return s;
 }
 
 static bool vib_send(VibMsg&q,u64 total_ms){
-  if(q.overflow)return false;
+  if(!msh_vib::valid(q))return false;
   pthread_mutex_lock(&vib_m);
   q.sent_ns=now();
   bool ok=false;
@@ -74,8 +84,13 @@ static bool vib_send(VibMsg&q,u64 total_ms){
     if(vib_fd<0)vib_fd=vib_connect();
     if(vib_fd<0)break;
     ssize_t r;
-    do r=send(vib_fd,&q,sizeof q,MSG_NOSIGNAL); while(r<0&&errno==EINTR);
-    if(r==(ssize_t)sizeof q){ ok=true; break; }
+    size_t length=sizeof q;
+    if(vib_compact){
+      iovec v[4]; msghdr h{}; h.msg_iov=v; h.msg_iovlen=msh_vib::vectors(q,v);
+      length=msh_vib::bytes(q.count);
+      do r=sendmsg(vib_fd,&h,MSG_NOSIGNAL); while(r<0&&errno==EINTR);
+    }else do r=send(vib_fd,&q,sizeof q,MSG_NOSIGNAL); while(r<0&&errno==EINTR);
+    if(r==(ssize_t)length){ ok=true; break; }
     close(vib_fd); vib_fd=-1;
   }
   if(ok)end_ns=total_ms?now()+total_ms*1000000ull:0;

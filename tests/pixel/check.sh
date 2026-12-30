@@ -13,7 +13,7 @@ python3 -B tests/pixel/report_test.py
 "$out/spots" --check
 "${CXX:-clang++}" -std=c++17 -O2 -Wall -Wextra tests/pixel/scroll_test.cc -o "$out/scroll"
 "$out/scroll"
-for test in gpu_backend present fence_copies metadata kv_retry bytes transport cadence handles performance_regression buffer_pool powervr_spirv display_lock wait_word vib_queue; do
+for test in gpu_backend present fence_copies metadata kv_retry bytes transport cadence handles performance_regression buffer_pool powervr_spirv display_lock wait_word vib_queue vib_wire; do
     "${CXX:-clang++}" -std=c++17 -pthread -Wall -Wextra -O2 "tests/${test}_test.cc" -o "$out/$test"
     "$out/$test"
 done
