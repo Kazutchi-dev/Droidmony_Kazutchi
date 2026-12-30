@@ -8,7 +8,7 @@
 extern "C" {
 void*dlopen(const char*,int); void*dlsym(void*,const char*);
 typedef __SIZE_TYPE__ size_t; typedef long ssize_t; struct iovec{ void*b; size_t n; }; struct msghdr{ void*name; u32 namelen; iovec*iov; size_t iovlen; void*control; size_t controllen; int flags; }; struct pollfd{ int fd; short ev,rev; };
-int socket(int,int,int); int bind(int,const void*,u32); int listen(int,int); int accept4(int,void*,u32*,int); ssize_t sendmsg(int,const msghdr*,int); ssize_t recvmsg(int,msghdr*,int); int poll(pollfd*,unsigned long,int); int close(int); int dup(int); int fstat(int,void*); int getsockopt(int,int,int,void*,u32*); u32 getuid(); int usleep(u32); int fcntl(int,int,...); int memfd_create(const char*,unsigned); int ftruncate(int,long); void*mmap(void*,size_t,int,int,int,long); int munmap(void*,size_t); long syscall(long,...); struct timespec{ long s,n; }; int clock_gettime(int,timespec*);
+int socket(int,int,int); int bind(int,const void*,u32); int listen(int,int); int shutdown(int,int); int accept4(int,void*,u32*,int); ssize_t sendmsg(int,const msghdr*,int); ssize_t recvmsg(int,msghdr*,int); int poll(pollfd*,unsigned long,int); int close(int); int dup(int); int fstat(int,void*); int getsockopt(int,int,int,void*,u32*); u32 getuid(); int usleep(u32); int fcntl(int,int,...); int memfd_create(const char*,unsigned); int ftruncate(int,long); void*mmap(void*,size_t,int,int,int,long); int munmap(void*,size_t); long syscall(long,...); struct timespec{ long s,n; }; int clock_gettime(int,timespec*);
 void*memset(void*,int,size_t); void*memcpy(void*,const void*,size_t); size_t strlen(const char*); int*__errno(); int pthread_create(long*,const void*,void*(*)(void*),void*); int pthread_detach(long); int __android_log_print(int,const char*,const char*,...);
 struct ARect{ int l,t,r,b; }; struct AHB; struct AHBDesc{ u32 w,h,layers,format; u64 usage; u32 stride,r0; u64 r1; }; struct NH{ int version,numFds,numInts,data[]; };
 int AHardwareBuffer_allocate(const AHBDesc*,AHB**); void AHardwareBuffer_describe(const AHB*,AHBDesc*); void AHardwareBuffer_release(AHB*); const NH*AHardwareBuffer_getNativeHandle(const AHB*);
@@ -27,6 +27,7 @@ void*AChoreographer_getInstance(); void AChoreographer_postFrameCallback64(void*
 #include "display_lock.h"
 #include "wait_word.h"
 #include "vib_queue.h"
+#include "listener_slot.h"
 struct ScreenFutex {
   // ARM64 Linux futex syscall and the private wait/wake operations.
   static constexpr long number=98;
@@ -313,21 +314,55 @@ static void*serve(void*p){ DTimeline*timeline=nullptr; u64 epoch=0; bool strict=
     }
     m->type=D_HELLO; m->w=W; m->h=H; m->hz=HZ; m->dpi=DPI; put(s,*m,D_HEAD,-1); quick(); cl.lock(); epoch=++display_epoch; comp=s; cl.unlock(); LOG("display driver connected: %dx%d %d Hz",W,H,HZ); } for(int i=0;i<n;i++)close(fds[i]); }
   cl.lock(); if(comp==s)comp=-1; cl.unlock(); if(timeline)timeline->detach(timeline); sound_end(snd); close(s); delete m; return nullptr; }
+// Each accept thread owns its listener descriptor until it exits. Replacing
+// a guest run wakes the old blocking accept without closing a reused fd.
+struct ListenerOps {
+  static void interrupt(int fd){ int r; do r=shutdown(fd,2); while(r<0&&*__errno()==4); if(r<0)LOG("listener shutdown: %d",*__errno()); }
+  static void closeFd(int fd){ close(fd); }
+};
+static msh_native::ListenerSlot<Lk,ListenerOps> listeners;
+static Lk beats_lock;
+static bool beats_started;
 static void*door(void*p){
   int l=(int)(long)p;
-  for(;;){
+  while(listeners.current(l)){
     int s=accept4(l,nullptr,nullptr,02000000);
-    if(s<0){ usleep(10000); continue; }
+    int e=s<0?*__errno():0;
+    if(!listeners.current(l)){ if(s>=0)close(s); break; }
+    if(s<0){ if(e!=4)usleep(10000); continue; }
     u32 who[3]={0,~0u,0},n=12;
     getsockopt(s,1,17,who,&n);
     long t;
     if(who[1]!=getuid()||pthread_create(&t,nullptr,serve,(void*)(long)s))close(s);
-    else pthread_detach(t); // Connection workers are never joined. Free their stacks on exit.
+    else pthread_detach(t);
   }
+  listeners.retire(l);
   return nullptr;
 }
 // the address: the one the runtime makes of MSHDISP (runtime/sys.cc, sun()), with the number of this run of HarmonyOS in it
-J int Java_moe_n4tsu_ash_Main_listen(void*,void*,long magic){ static int l=-1; static bool on; int old=l; l=socket(1,5|02000000,0); struct{ unsigned short fam; char p[108]; }a; memset(&a,0,sizeof a); a.fam=1; a.p[1]='m'; for(int i=0;i<8;i++)a.p[2+i]="0123456789abcdef"[(u64)magic>>(60-4*i)&15]; size_t k=strlen(MSHDISP); memcpy(a.p+10,MSHDISP,k); if(bind(l,&a,(u32)(2+10+k))||listen(l,64)){ int e=*__errno(); if(l>=0)close(l); LOG("listen: %d",e); return e; } (void)old; long t; pthread_create(&t,nullptr,door,(void*)(long)l); if(!on){ on=true; pthread_create(&t,nullptr,beats,nullptr); } return 0; }
+J int Java_moe_n4tsu_ash_Main_listen(void*,void*,long magic){
+  int l=socket(1,5|02000000,0);
+  if(l<0)return *__errno();
+  struct{ unsigned short fam; char p[108]; }a{};
+  a.fam=1; a.p[1]='m';
+  for(int i=0;i<8;i++)a.p[2+i]="0123456789abcdef"[(u64)magic>>(60-4*i)&15];
+  size_t k=strlen(MSHDISP); memcpy(a.p+10,MSHDISP,k);
+  if(bind(l,&a,(u32)(2+10+k))||listen(l,64)){ int e=*__errno(); close(l); LOG("listen: %d",e); return e; }
+  int error=listeners.install(l,[](int fd){
+    long t; int e=pthread_create(&t,nullptr,door,(void*)(long)fd);
+    if(!e)pthread_detach(t);
+    return e;
+  });
+  if(error){ LOG("listener thread: %d",error); return error; }
+  beats_lock.lock();
+  if(!beats_started){
+    long t; error=pthread_create(&t,nullptr,beats,nullptr);
+    if(!error){ beats_started=true; pthread_detach(t); }
+  }
+  beats_lock.unlock();
+  if(error)LOG("frame clock thread: %d",error);
+  return error;
+}
 J int Java_moe_n4tsu_ash_Main_asleep(void*,void*){ return __atomic_load_n(&off,__ATOMIC_ACQUIRE); }
 // HarmonyOS has ended: nobody will ask for its buffers again
 J void Java_moe_n4tsu_ash_Main_forget(void*,void*){ let_go(__atomic_exchange_n(&slept,(Held*)nullptr,__ATOMIC_ACQ_REL)); sl.lock(); now_n=0; sl.unlock(); bl.lock(); int n=0; for(auto&h:bufs)for(Buf**p=&h;*p;){ Buf*b=*p; b->dead=true; if(b->pins>0){ p=&b->next; continue; } *p=b->next; nbuf--; n++; AHardwareBuffer_release(b->b); delete b; } u32 pinned=nbuf; bl.unlock(); __atomic_store_n(&off,0,__ATOMIC_RELEASE); __atomic_store_n(&frames,0,__ATOMIC_RELAXED); LOG("%d buffers of the last run let go, %u still shown",n,pinned); }
