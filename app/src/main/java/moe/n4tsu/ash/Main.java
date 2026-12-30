@@ -441,6 +441,24 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     else v.vibrate(eff);
   }
   /** Forwards HarmonyOS vibrator requests (drivers/vibrator/vibrator.cc -> native/screen.cc) to Android's Vibrator. */
+  private static VibrationEffect envelope(Vibrator v, long[] times, int[] amps, int[] packet, int count) {
+    if (Build.VERSION.SDK_INT < 36 || !v.areEnvelopeEffectsSupported()) return null;
+    var profile = v.getFrequencyProfile();
+    var limits = v.getEnvelopeEffectInfo();
+    if (profile == null || limits == null || count > limits.getMaxSize()) return null;
+    var builder = new VibrationEffect.WaveformEnvelopeBuilder();
+    for (int i = 0; i < count; i++) {
+      float frequency = packet[8 + 2 * count + i];
+      if (frequency < profile.getMinFrequencyHz() || frequency > profile.getMaxFrequencyHz()
+          || times[i] < limits.getMinControlPointDurationMillis()
+          || times[i] > limits.getMaxControlPointDurationMillis() || amps[i] < 0) return null;
+      if (i == 0) builder.setInitialFrequencyHz(frequency);
+      builder.addControlPoint(amps[i] / 255f, frequency, times[i]);
+    }
+    try { return builder.build(); }
+    catch (IllegalArgumentException unsupported) { return null; }
+  }
+
   void vibStart() {
     if (vibDev == null) {
       android.content.Context app = getApplicationContext();
@@ -449,18 +467,32 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     }
     synchronized (Main.class) { if (vibOn) return; vibOn = true; }
     Thread t = new Thread(() -> {
-      int[] b = new int[5 + 32 * 2];
+      int[] b = new int[8 + 1024 * 3];
+      int activeSession = 0;
       while (true) {
         int len = vibNext(b, b.length);
-        if (len < 5) continue;
+        if (len < 8) continue;
         Vibrator v = vibDev;
         if (v == null || !v.hasVibrator()) continue;
         int op = b[0], dur = b[1], amp = b[2], fx = b[3], cnt = b[4];
         boolean ampOk = v.hasAmplitudeControl();
         try {
           if (op == 0) {
-            v.cancel();
-          } else if (op == 1) {
+            if (b[5] == 0 || b[5] == activeSession) { v.cancel(); activeSession = 0; }
+            continue;
+          }
+          long sent = ((long)b[7] << 32) | (b[6] & 0xffffffffL);
+          long age = System.nanoTime() - sent;
+          if (sent != 0 && age >= 0 && age < 10_000_000_000L) {
+            long duration = dur;
+            if (op == 3 && cnt > 0 && cnt <= 1024 && len == 8 + cnt * 3) {
+              duration = 0;
+              for (int i = 0; i < cnt; i++) duration += b[8+i];
+            }
+            if (duration > 0 && age / 1_000_000 > duration + 50) continue;
+          }
+          activeSession = b[5];
+          if (op == 1) {
             long ms = Math.max(1L, Math.min(60000L, dur & 0xffffffffL));
             int a = !ampOk || amp < 0 ? VibrationEffect.DEFAULT_AMPLITUDE : Math.max(1, Math.min(255, amp));
             vibPlay(v, VibrationEffect.createOneShot(ms, a));
@@ -478,17 +510,20 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
               int pre = fx == 1 ? VibrationEffect.EFFECT_TICK : fx == 2 ? VibrationEffect.EFFECT_HEAVY_CLICK : fx == 3 ? VibrationEffect.EFFECT_DOUBLE_CLICK : VibrationEffect.EFFECT_CLICK;
               vibPlay(v, VibrationEffect.createPredefined(pre));
             }
-          } else if (op == 3 && cnt > 0 && cnt <= 32 && len >= 5 + cnt * 2) {
+          } else if (op == 3 && cnt > 0 && cnt <= 1024 && len == 8 + cnt * 3) {
             long[] timings = new long[cnt];
             int[] amps = new int[cnt];
             boolean any = false;
             for (int i = 0; i < cnt; i++) {
-              timings[i] = Math.max(1L, Math.min(60000L, b[5 + i] & 0xffffffffL));
-              int a = b[5 + cnt + i];
+              timings[i] = Math.max(1L, Math.min(60000L, b[8 + i] & 0xffffffffL));
+              int a = b[8 + cnt + i];
               if (a <= 0) amps[i] = 0;
               else { amps[i] = ampOk ? Math.min(255, a) : VibrationEffect.DEFAULT_AMPLITUDE; any = true; }
             }
-            if (any) vibPlay(v, VibrationEffect.createWaveform(timings, amps, -1));
+            if (any) {
+              VibrationEffect effect = envelope(v, timings, amps, b, cnt);
+              vibPlay(v, effect != null ? effect : VibrationEffect.createWaveform(timings, amps, -1));
+            }
             else v.cancel();
           }
         } catch (RuntimeException e) { android.util.Log.w("msh", "vibrator: " + e); }

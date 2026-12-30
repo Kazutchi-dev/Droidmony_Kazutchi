@@ -65,8 +65,10 @@ static int vib_connect(){
   return s;
 }
 
-static bool vib_send(const VibMsg&q,u64 total_ms){
+static bool vib_send(VibMsg&q,u64 total_ms){
+  if(q.overflow)return false;
   pthread_mutex_lock(&vib_m);
+  q.sent_ns=now();
   bool ok=false;
   for(int tries=0;tries<2&&!ok;tries++){
     if(vib_fd<0)vib_fd=vib_connect();
@@ -96,42 +98,49 @@ static int map_effect(const char*name,int32_t*dur_out){
   return fx;
 }
 
-static void wave_push(VibMsg&q,u32 ms,u8 amp,u64&total){
-  if(!ms||q.count>=VIB_MAX_STEPS)return;
-  if(q.count>0&&q.amplitudes[q.count-1]==amp){
-    u32 prev=q.durations[q.count-1];
-    u32 next=clamp_ms((int64_t)prev+ms);
-    q.durations[q.count-1]=next;
-    total+=next-prev;
-  } else {
-    u32 d=clamp_ms(ms);
-    q.durations[q.count]=d;
-    q.amplitudes[q.count]=amp;
-    q.count++;
-    total+=d;
-  }
+static void wave_push(VibMsg&q,u32 ms,u8 amp,u64&total,int frequency=0){
+  if(!ms)return;
+  if(q.count>=VIB_MAX_STEPS){ q.overflow=1; return; }
+  q.durations[q.count]=ms;
+  q.amplitudes[q.count]=amp;
+  q.frequencies[q.count++]=frequency;
+  total+=ms;
 }
 
 static void append_paket(VibMsg&q,const HapticPaketVdi&pkg,u64&total,int64_t&cursor){
   size_t n=pkg.events.size();
   if(pkg.eventNum>=0&&(size_t)pkg.eventNum<n)n=(size_t)pkg.eventNum;
-  for(size_t i=0;i<n&&q.count<VIB_MAX_STEPS;i++){
+  for(size_t i=0;i<n&&!q.overflow;i++){
     const HapticEventVdi&e=pkg.events.b[i];
     int64_t start=(int64_t)pkg.time+e.time;
     if(start>cursor){
-      if(q.count+1>=VIB_MAX_STEPS)break; // avoid leaving a trailing silence with no room for the pulse
+
       wave_push(q,clamp_ms(start-cursor),0,total);
     }
     int amp=e.intensity>0?map_amp(e.intensity):180;
     u32 dur=e.type==1?(e.duration>0?clamp_ms(e.duration):15):clamp_ms(e.duration>0?e.duration:30);
-    wave_push(q,dur,(u8)amp,total);
+    int64_t offset=0;
+    int frequency=e.frequency>0?e.frequency:0;
+    size_t points=e.pointNum>0?(size_t)e.pointNum:0;
+    if(points>e.points.size())points=e.points.size();
+    for(size_t j=0;j<points&&!q.overflow;j++){
+      const auto&p=e.points.b[j];
+      if(p.time<offset||p.time>(int64_t)dur)continue;
+      int next=map_amp(p.intensity);
+      if(p.time>offset)wave_push(q,(u32)(p.time-offset),(u8)((amp+next)/2),total,p.frequency>0?p.frequency:frequency);
+      amp=next;
+      if(p.frequency>0)frequency=p.frequency;
+      offset=p.time;
+    }
+    if(offset<dur)wave_push(q,dur-(u32)offset,(u8)amp,total,frequency);
     cursor=(start>cursor?start:cursor)+dur;
   }
 }
 
-static int32_t play_paket(const HapticPaketVdi&pkg){
+static int32_t play_paket(const HapticPaketVdi&pkg,u32 session=0){
   VibMsg q; memset(&q,0,sizeof q); q.op=VIB_WAVE; q.amplitude=-1;
   u64 total=0; int64_t cursor=0;
+  q.session=session;
   append_paket(q,pkg,total,cursor);
   if(!q.count)return OK;
   return vib_send(q,total)?OK:FAIL;
@@ -173,11 +182,11 @@ struct VibratorVdi {
   virtual int32_t EnableCompositeEffect(const HdfCompositeEffectVdi&effect){
     VibMsg q; memset(&q,0,sizeof q); q.op=VIB_WAVE; q.amplitude=-1;
     u64 total=0; size_t n=effect.effects.size();
-    for(size_t i=0;i<n&&q.count<VIB_MAX_STEPS;i++){
+    for(size_t i=0;i<n&&!q.overflow;i++){
       const HdfEffectVdi&e=effect.effects.b[i];
       if(effect.type==0){
         if(e.timeEffect.delay>0&&e.timeEffect.time>0){
-          if(q.count+1>=VIB_MAX_STEPS)break;
+
           wave_push(q,clamp_ms(e.timeEffect.delay),0,total);
         }
         if(e.timeEffect.time>0){
@@ -186,7 +195,7 @@ struct VibratorVdi {
         }
       } else {
         if(e.primitiveEffect.delay>0){
-          if(q.count+1>=VIB_MAX_STEPS)break;
+
           wave_push(q,clamp_ms(e.primitiveEffect.delay),0,total);
         }
         int amp=e.primitiveEffect.intensity>0?map_amp(e.primitiveEffect.intensity):180;
@@ -207,11 +216,11 @@ struct VibratorVdi {
   }
   virtual int32_t PlayHapticPattern(const HapticPaketVdi&pkg){ return play_paket(pkg); }
   virtual int32_t GetHapticCapacity(HapticCapacityVdi&cap){
-    cap.isSupportHdHaptic=true; cap.isSupportPresetMapping=true; cap.isSupportTimeDelay=true;
+    cap.isSupportHdHaptic=false; cap.isSupportPresetMapping=true; cap.isSupportTimeDelay=true;
     cap.vibratorId=1; cap.reserved0=false; cap.reserved1=0;
     return OK;
   }
-  virtual int32_t GetHapticStartUpTime(int32_t,int32_t&startUpTime){ startUpTime=0; return OK; }
+  virtual int32_t GetHapticStartUpTime(int32_t,int32_t&startUpTime){ startUpTime=0; return FAIL; }
   virtual int32_t StartByIntensity(const Str&effectType,uint16_t intensity){
     if(!intensity)return OK;
     int32_t dur=20;
@@ -236,17 +245,18 @@ struct VibratorVdi {
   virtual int32_t GetDeviceVibratorInfo(const DeviceVibratorInfo&,Vec<HdfVibratorInfoVdi>&info){ return GetVibratorInfo(info); }
   virtual int32_t RegVibratorPlugCallback(const void*&){ return OK; }
   virtual int32_t UnRegVibratorPlugCallback(const void*&){ return OK; }
-  virtual int32_t PlayPatternBySessionId(const DeviceVibratorInfo&,uint32_t,const HapticPaketVdi&pkg){ return play_paket(pkg); }
-  virtual int32_t PlayPackageBySession(const DeviceVibratorInfo&,uint32_t,const VibratorPackageVdi&pkg){
+  virtual int32_t PlayPatternBySessionId(const DeviceVibratorInfo&,uint32_t session,const HapticPaketVdi&pkg){ return play_paket(pkg,session); }
+  virtual int32_t PlayPackageBySession(const DeviceVibratorInfo&,uint32_t session,const VibratorPackageVdi&pkg){
     VibMsg q; memset(&q,0,sizeof q); q.op=VIB_WAVE; q.amplitude=-1;
     u64 total=0; int64_t cursor=0;
+    q.session=session;
     size_t np=pkg.patterns.size();
     if(pkg.patternNum>=0&&(size_t)pkg.patternNum<np)np=(size_t)pkg.patternNum;
-    for(size_t p=0;p<np&&q.count<VIB_MAX_STEPS;p++)append_paket(q,pkg.patterns.b[p],total,cursor);
+    for(size_t p=0;p<np&&!q.overflow;p++)append_paket(q,pkg.patterns.b[p],total,cursor);
     if(!q.count)return OK;
     return vib_send(q,total)?OK:FAIL;
   }
-  virtual int32_t StopVibrateBySessionId(const DeviceVibratorInfo&,uint32_t){ return Stop(0); }
+  virtual int32_t StopVibrateBySessionId(const DeviceVibratorInfo&,uint32_t session){ VibMsg q{}; q.op=VIB_STOP; q.session=session; return vib_send(q,0)?OK:FAIL; }
 };
 
 struct HdfVdiBase {

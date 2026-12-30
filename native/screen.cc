@@ -259,10 +259,49 @@ static void yuv_layout(int s,DMsg&m){
   put(s,m,D_HEAD,-1);
 }
 // ---- vibrator: HarmonyOS' vibrator VDI sends VibMsg packets (protocol/vib.h); a daemon thread in Main.java reads them via vibNext() ----
-static Lk vl; static VibMsg vib_last; static u32 vib_seq,vib_seen,vib_conns;
-static void vib_push(const VibMsg&q){ vl.lock(); vib_last=q; if(vib_last.count>VIB_MAX_STEPS)vib_last.count=VIB_MAX_STEPS; __atomic_add_fetch(&vib_seq,1,__ATOMIC_RELEASE); vl.unlock(); syscall(98,&vib_seq,129,1,nullptr,nullptr,0); }
+static Lk vl;
+static constexpr u32 vib_capacity=32;
+static VibMsg vib_queue[vib_capacity];
+static u32 vib_head,vib_count,vib_change,vib_conns;
+static void vib_changed(){
+  __atomic_add_fetch(&vib_change,1,__ATOMIC_RELEASE);
+  syscall(98,&vib_change,129,0x7fffffff,nullptr,nullptr,0);
+}
+static void vib_push(const VibMsg&q){
+  for(;;){
+    vl.lock();
+    if(vib_count<vib_capacity){
+      vib_queue[(vib_head+vib_count++)%vib_capacity]=q;
+      vib_changed(); vl.unlock(); return;
+    }
+    u32 change=__atomic_load_n(&vib_change,__ATOMIC_RELAXED);
+    vl.unlock();
+    syscall(98,&vib_change,128,change,nullptr,nullptr,0);
+  }
+}
 static void vib_serve(int s){ __atomic_add_fetch(&vib_conns,1,__ATOMIC_ACQ_REL); VibMsg q; for(;;){ iovec v={&q,sizeof q}; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; ssize_t r; do r=recvmsg(s,&h,0x40000000); while(r<0&&*__errno()==4); if(r<(ssize_t)sizeof q)break; vib_push(q); } if(__atomic_sub_fetch(&vib_conns,1,__ATOMIC_ACQ_REL)==0){ VibMsg stop; memset(&stop,0,sizeof stop); stop.op=VIB_STOP; vib_push(stop); } }
-J int Java_moe_n4tsu_ash_Main_vibNext(void**env,void*,void*out,int cap){ u32 cur=__atomic_load_n(&vib_seq,__ATOMIC_ACQUIRE); while(cur==vib_seen){ syscall(98,&vib_seq,128,cur,nullptr,nullptr,0); cur=__atomic_load_n(&vib_seq,__ATOMIC_ACQUIRE); } VibMsg q; vl.lock(); q=vib_last; vib_seen=__atomic_load_n(&vib_seq,__ATOMIC_ACQUIRE); vl.unlock(); u32 cnt=q.count>VIB_MAX_STEPS?VIB_MAX_STEPS:q.count; int len=5+(int)cnt*2; if(cap<len||!out)return 0; int b[5+VIB_MAX_STEPS*2]; b[0]=(int)q.op; b[1]=(int)q.duration; b[2]=q.amplitude; b[3]=q.effect; b[4]=(int)cnt; for(u32 i=0;i<cnt;i++){ b[5+i]=(int)q.durations[i]; b[5+cnt+i]=(int)q.amplitudes[i]; } ((void(*)(void*,void*,int,int,const int*))((void**)*env)[211])(env,out,0,len,b); return len; }
+J int Java_moe_n4tsu_ash_Main_vibNext(void**env,void*,void*out,int cap){
+  VibMsg q;
+  for(;;){
+    vl.lock();
+    if(vib_count){
+      q=vib_queue[vib_head++%vib_capacity]; --vib_count;
+      vib_changed(); vl.unlock(); break;
+    }
+    u32 change=__atomic_load_n(&vib_change,__ATOMIC_RELAXED);
+    vl.unlock();
+    syscall(98,&vib_change,128,change,nullptr,nullptr,0);
+  }
+  if(q.count>VIB_MAX_STEPS||q.overflow)return 0;
+  int cnt=(int)q.count,len=8+cnt*3;
+  if(cap<len||!out)return 0;
+  int b[8+VIB_MAX_STEPS*3];
+  b[0]=(int)q.op; b[1]=(int)q.duration; b[2]=q.amplitude; b[3]=q.effect; b[4]=cnt;
+  b[5]=(int)q.session; b[6]=(int)q.sent_ns; b[7]=(int)(q.sent_ns>>32);
+  for(int i=0;i<cnt;i++){ b[8+i]=(int)q.durations[i]; b[8+cnt+i]=q.amplitudes[i]; b[8+cnt*2+i]=q.frequencies[i]; }
+  ((void(*)(void*,void*,int,int,const int*))((void**)*env)[211])(env,out,0,len,b);
+  return len;
+}
 static void*serve(void*p){ DTimeline*timeline=nullptr; u64 epoch=0; bool strict=false; int s=(int)(long)p; DMsg*m=new DMsg; Snd*snd=nullptr; int fds[D_MAXL+1]; for(;;){ int n=get(s,*m,fds,D_MAXL+1); if(n<0)break; if(m->type==D_ALLOC)alloc(s,*m); else if(m->type==D_PLAIN)plain(s,*m); else if(m->type==D_YUV_LAYOUT)yuv_layout(s,*m); else if(m->type==D_POWER){ if(m->n&&!__atomic_load_n(&off,__ATOMIC_ACQUIRE))let_go(__atomic_exchange_n(&slept,hold(),__ATOMIC_ACQ_REL)); __atomic_store_n(&off,int(m->n!=0),__ATOMIC_RELEASE); LOG("HarmonyOS' screen: %s",m->n?"off":"on"); } else if(m->type==D_AUDIO||m->type==D_MIC){ sound_end(snd); snd=sound(s,*m); } else if(m->type==D_CAMERA){ static void(*go)(int); if(!go)if(void*l=dlopen("libcam.so",2))go=(void(*)(int))dlsym(l,"cam_serve"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s); break; } else if(m->type==D_VIBRATOR){ for(int i=0;i<n;i++)close(fds[i]); vib_serve(s); break; } else if(m->type==D_VULKAN){
     for(int i=0;i<n;i++)close(fds[i]);
     static void(*start)(int,u64);
