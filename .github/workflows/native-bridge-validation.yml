@@ -1,0 +1,35 @@
+name: Native bridge validation
+on:
+  push:
+    branches: [refactor/native-bridge-20261230]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-bridge-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Native queue and display regression tests
+        run: |
+          set -eu
+          for test in display_lock wait_word vib_queue cadence; do
+            clang++ -std=c++17 -pthread -Wall -Wextra -Werror -O2 "tests/${test}_test.cc" -o "/tmp/${test}"
+            timeout 30 "/tmp/${test}"
+          done
+          for test in wait_word vib_queue; do
+            clang++ -std=c++17 -pthread -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined "tests/${test}_test.cc" -o "/tmp/${test}-san"
+            timeout 60 "/tmp/${test}-san"
+          done
+      - name: Compile the full Android screen bridge for ARM64
+        run: |
+          clang++ -target aarch64-linux-android31 -DPIXEL_FRAME_CHECK=0 -DPIXEL_PRESENT_TRACE=0 -Iprotocol -mno-outline-atomics -ffreestanding -nostdinc -nostdinc++ -O2 -fPIC -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics -fvisibility=hidden -std=c++20 -Wall -Wno-return-type-c-linkage -Wno-unused -c native/screen.cc -o /tmp/screen.o
+          readelf -h /tmp/screen.o
+          readelf -h /tmp/screen.o | grep -q AArch64
+          readelf --symbols --wide /tmp/screen.o | grep -E 'Java_moe_n4tsu_ash_Main_(surface|vibNext)$'
