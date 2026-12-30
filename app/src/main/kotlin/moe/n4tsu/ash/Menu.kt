@@ -56,7 +56,7 @@ class Menu : ComponentActivity() {
             Quick(R.drawable.ic_keyboard, t(R.string.keyboard), size = 48.dp) { close { l.keys(d.id) } }
             Quick(R.drawable.ic_speed, t(R.string.meter), d.conf.on(Settings.OVERLAY), size = 48.dp) { l.set(d.id, Settings.OVERLAY, if (d.conf.on(Settings.OVERLAY)) "0" else "1") }
             Quick(R.drawable.ic_visibility, t(R.string.stay_on), d.conf.on(Settings.AWAKE), size = 48.dp) { l.set(d.id, Settings.AWAKE, if (d.conf.on(Settings.AWAKE)) "0" else "1") }
-            if (!BuildConfig.PIXEL_GRAPHICS) Quick(R.drawable.ic_picture_in_picture, t(R.string.pip_short), pip, size = 48.dp) { pip = !pip; Store.app(appCtx, Settings.PIP, if (pip) "1" else "0") }
+            Quick(R.drawable.ic_picture_in_picture, t(R.string.pip_short), pip, size = 48.dp) { pip = !pip; Store.app(appCtx, Settings.PIP, if (pip) "1" else "0") }
         }
         Group { choice(R.drawable.ic_wifi, l.t(R.string.network_menu), listOf("auto" to l.t(R.string.auto), "wifi" to "Wi-Fi", "mobile" to l.t(R.string.mobile), "off" to l.t(R.string.off_menu)), d.conf[Settings.NET]) { l.set(d.id, Settings.NET, it) } }
         Group { page(R.drawable.ic_terminal, l.t(R.string.root_shell), l.t(R.string.type_commands)) { close { l.page("device/${d.id}/shell") } }; page(R.drawable.ic_description, l.t(R.string.logs), "hilog · kernel · init · runtime") { close { l.page("device/${d.id}/logs") } }; page(R.drawable.ic_tune, l.t(R.string.all_about_this_container), l.t(R.string.apps_files_system)) { close { l.page("device/${d.id}") } } }

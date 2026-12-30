@@ -22,3 +22,5 @@ printf '{"file_format_version":"1.0","ICD":{"library_path":"/vendor/lib64/passth
 cp $O/chip/libpin_auth_interface_service_3.0.z.so $O/chip/libuser_auth_interface_service_4.1.z.so $V/lib64/; cp $O/chip/libhuks_ca_hdi.z.so $V/lib64/passthrough/indirect/
 mkdir -p $X/root/system/lib64/ndk; cp $O/libteec.so $X/root/system/lib64/ndk/ # the developer mode (chip/teec.c)
 mkdir -p $X/root/system/etc/multimodalinput; cp overlay/multimodalinput/*.json $X/root/system/etc/multimodalinput/ # the mouse goes as far as Android's
+
+if [ "$2" = phone ]; then mkdir -p "$X/root/system/lib64/platformsdk"; cp "$O/libmsh_rotation.z.so" "$X/root/system/lib64/platformsdk/"; fi
