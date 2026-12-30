@@ -45,6 +45,34 @@ static inline Schedule schedule(Time now,Time beat,Time period,Time last,int hz,
     return {target,target-period/2,wait};
 }
 
+// The native looper owns this state. A hidden surface does not schedule a
+// new callback; a surface transition wakes the looper to arm it again.
+struct FramePump {
+    bool pending=false;
+    bool arm(bool visible){
+        if(!visible||pending)return false;
+        pending=true;return true;
+    }
+    void arrived(){pending=false;}
+};
+
+// A fractional divider preserves the requested rate when the physical
+// panel rate is not an integer multiple of it (90 -> 60, 144 -> 30).
+struct BeatDivider {
+    unsigned physical=0,rate=0,phase=0;
+    void reset(){physical=rate=phase=0;}
+    bool tick(unsigned panel,unsigned requested){
+        if(!panel){reset();return false;}
+        unsigned target=requested&&requested<panel?requested:panel;
+        if(panel!=physical||target!=rate){
+            physical=panel;rate=target;phase=panel-target;
+        }
+        phase+=rate;
+        if(phase<physical)return false;
+        phase-=physical;return true;
+    }
+};
+
 // SurfaceFlinger can only apply the queue policy after it has committed
 // the first transaction for that layer. Reserve separate display slots
 // during that transition, then let the compositor time each queued frame.

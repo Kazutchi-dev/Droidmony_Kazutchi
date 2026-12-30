@@ -22,7 +22,7 @@ i64_ ASurfaceTransactionStats_getLatchTime(Stats*);
 int ASurfaceTransactionStats_getPreviousReleaseFenceFd(Stats*,SC*); struct AA; struct AAB; int AAudio_createStreamBuilder(AAB**); void AAudioStreamBuilder_setFormat(AAB*,int); void AAudioStreamBuilder_setSampleRate(AAB*,int); void AAudioStreamBuilder_setChannelCount(AAB*,int); void AAudioStreamBuilder_setDirection(AAB*,int); void AAudioStreamBuilder_setInputPreset(AAB*,int); void AAudioStreamBuilder_setDataCallback(AAB*,int(*)(AA*,void*,void*,int),void*); void AAudioStreamBuilder_setErrorCallback(AAB*,void(*)(AA*,void*,int),void*); int AAudioStreamBuilder_openStream(AAB*,AA**); int AAudioStreamBuilder_delete(AAB*); void AAudioStreamBuilder_setPerformanceMode(AAB*,int);
 int AAudioStream_requestStart(AA*); int AAudioStream_close(AA*); int AAudioStream_getBufferSizeInFrames(AA*); int AAudioStream_setBufferSizeInFrames(AA*,int); int AAudioStream_getFramesPerBurst(AA*); int AAudioStream_getXRunCount(AA*); int AAudioStream_getPerformanceMode(AA*); long AAudioStream_getFramesWritten(AA*); int AAudioStream_getTimestamp(AA*,int,long*,long*); const char*AAudio_convertResultToText(int); int AAudioStream_getChannelCount(AA*); int AAudioStream_getSampleRate(AA*); int AAudioStream_getFormat(AA*);
 void AChoreographer_registerRefreshRateCallback(void*,void(*)(i64_,void*),void*);
-void*AChoreographer_getInstance(); void AChoreographer_postFrameCallback64(void*,void(*)(u64,void*),void*); void*ALooper_prepare(int); int ALooper_pollOnce(int,int*,int*,void**); }
+void*AChoreographer_getInstance(); void AChoreographer_postFrameCallback64(void*,void(*)(u64,void*),void*); void*ALooper_prepare(int); int ALooper_pollOnce(int,int*,int*,void**); void ALooper_wake(void*); }
 #define LOG(...) __android_log_print(4,"msh",__VA_ARGS__)
 #include "display_lock.h"
 #include "wait_word.h"
@@ -45,6 +45,8 @@ static bool put(int s,const DMsg&m,size_t n,int fd,int how=0x4000){ iovec v={(vo
 static int get(int s,DMsg&m,int*fds,int cap){ iovec v={&m,sizeof m}; alignas(8) u8 c[128]; msghdr h; memset(&h,0,sizeof h); h.iov=&v; h.iovlen=1; h.control=c; h.controllen=sizeof c; ssize_t r=recvmsg(s,&h,0x40000000); if(r<(ssize_t)D_HEAD)return -1; int n=0; if(h.controllen>=16){ u64 len; memcpy(&len,c,8); int k=(int)(len-16)/4; for(int i=0;i<k;i++){ int f; memcpy(&f,c+16+4*i,4); if(n<cap)fds[n++]=f; else close(f); } } return n; }
 // ---- the screen ----
 static SC*root,*sc[D_MAXL]; static u64 onsc[D_MAXL]; static bool shown[D_MAXL]; static Lk sl; static int W,H,HZ=120,DPI=400; static int comp=-1; static u64 display_epoch,frames; static bool visible; static Lk cl;
+// Published and read under sl. Choreographer calls stay on its owner thread.
+static void*beat_looper;
 static void tell(u32 type,u64 seq,u64 epoch=0,u32 hz=0){ cl.lock(); if(comp>=0&&(type==D_VSYNC||epoch==display_epoch)){ DMsg m; memset(&m,0,D_HEAD); m.type=type; m.seq=seq; m.hz=(int)hz; put(comp,m,D_HEAD,-1,type==D_VSYNC?0x4040:0x4000); } cl.unlock(); } // a beat that finds no room is dropped, nothing may wait behind it
 // What the panel shows (its layers with their buffers) can be held, to make a small picture of it: when HarmonyOS' screen is left, sent to sleep or switched off. Nothing of it runs for each picture but the copy of the list.
 // Android 14 on: a picture whose white is brighter than an ordinary white
@@ -203,25 +205,40 @@ static void show(DMsg&m,int*fds,int nf,u64 epoch,bool strict,DTimeline*timeline)
 static void again(){ Tx*t=ASurfaceTransaction_create(); for(u32 i=0;i<now_n;i++){ DLayer&d=now_l[i]; SC*c=sc[i]; Buf*b=d.flags&1?nullptr:buf_get(d.ino,1); if(!c||(!b&&!(d.flags&1)))continue; ASurfaceTransaction_setZOrder(t,c,(int)i+1); ASurfaceTransaction_setVisibility(t,c,1); ASurfaceTransaction_setEnableBackPressure(t,c,displayQueue.active); ASurfaceTransaction_setFrameRate(t,c,(float)(pace?pace:HZ),0); shown[i]=true;
     if(b){ ARect src={d.crop[0],d.crop[1],d.crop[0]+d.crop[2],d.crop[1]+d.crop[3]},dst={d.dst[0],d.dst[1],d.dst[0]+d.dst[2],d.dst[1]+d.dst[3]}; ASurfaceTransaction_setBuffer(t,c,b->b,-1); ASurfaceTransaction_setGeometry(t,c,src,dst,0); ASurfaceTransaction_setBufferTransparency(t,c,d.flags&2?2:1); ASurfaceTransaction_setBufferAlpha(t,c,d.alpha); light(t,c,i,d.over); onsc[i]=d.ino; }
     else ASurfaceTransaction_setColor(t,c,(d.color&255)/255.f,(d.color>>8&255)/255.f,(d.color>>16&255)/255.f,d.alpha,0); } ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); }
+// Only the Choreographer thread touches these two state machines.
+static msh_display::FramePump frame_pump;
+static msh_display::BeatDivider beat_divider;
+static void beat(u64 t,void*c);
+static void arm_beat(void*c){
+  if(frame_pump.arm(__atomic_load_n(&visible,__ATOMIC_ACQUIRE)))
+    AChoreographer_postFrameCallback64(c,beat,c);
+}
 static void beat(u64 t,void*c){
-  AChoreographer_postFrameCallback64(c,beat,c);
+  frame_pump.arrived();
+  if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)){ beat_divider.reset(); return; }
+  arm_beat(c);
   u64 delta=t-__atomic_load_n(&beat_at,__ATOMIC_RELAXED);
   if(delta>4000000&&delta<45000000)__atomic_store_n(&beat_len,delta,__ATOMIC_RELAXED);
   __atomic_store_n(&beat_at,t,__ATOMIC_RELEASE);
-  static u32 turn;
-  if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE))return;
   u64 period=__atomic_load_n(&refresh_period,__ATOMIC_ACQUIRE);
   if(period<4000000||period>25000000)period=__atomic_load_n(&beat_len,__ATOMIC_RELAXED);
   u32 per=(u32)((1000000000+period/2)/period);
   u32 rate=(u32)__atomic_load_n(&pace,__ATOMIC_RELAXED);
-  u32 every=rate&&per>rate?per/rate:1;
-  if(++turn%every==0)tell(D_VSYNC,t,0,per);
+  if(beat_divider.tick(per,rate))tell(D_VSYNC,t,0,per);
 }
 // Hardly any work, but the picture waits for it: like Android's own display threads (nice -8)
 static void quick(){ syscall(140,0,0,-8); }
-static void*beats(void*){ quick(); ALooper_prepare(0); void*c=AChoreographer_getInstance();
+static void*beats(void*){
+  quick(); void*l=ALooper_prepare(0); void*c=AChoreographer_getInstance();
   AChoreographer_registerRefreshRateCallback(c,refresh_changed,nullptr);
-  AChoreographer_postFrameCallback64(c,beat,c); for(;;)ALooper_pollOnce(-1,nullptr,nullptr,nullptr); return nullptr; }
+  sl.lock(); beat_looper=l; sl.unlock();
+  for(;;){
+    if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE))beat_divider.reset();
+    arm_beat(c);
+    ALooper_pollOnce(-1,nullptr,nullptr,nullptr);
+  }
+  return nullptr;
+}
 // ---- those who ask ----
 static void alloc(int s,DMsg&m){
   u32 bpp=d_bpp(m.fmt);
@@ -386,4 +403,4 @@ J void Java_moe_n4tsu_ash_Main_surface(void*env,void*,void*surface,int w,int h,i
     }
     if(root)for(auto&s:sc)s=ASurfaceControl_create(root,"msh layer"); ANativeWindow_release(n); if(!W){ H=h; HZ=hz; DPI=dpi; msh_native::publish<ScreenFutex>(W,w); }
     __atomic_store_n(&pace,hz,__ATOMIC_RELEASE);
-    __atomic_store_n(&visible,root!=nullptr,__ATOMIC_RELEASE); if(root&&now_n)again(); LOG("surface %dx%d %d Hz",w,h,hz); } sl.unlock(); }
+    __atomic_store_n(&visible,root!=nullptr,__ATOMIC_RELEASE); if(root&&beat_looper)ALooper_wake(beat_looper); if(root&&now_n)again(); LOG("surface %dx%d %d Hz",w,h,hz); } sl.unlock(); }

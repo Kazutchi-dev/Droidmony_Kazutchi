@@ -77,5 +77,22 @@ int main(){
         assert(t.target==s.target+n && t.desired==s.desired+n);
         assert(schedule(b,b,l,0,120,false,n).desired==schedule(b,b,l,0,120,false).desired);
     }
-    puts("Cadence OK: 15600 queued frames, jitter, missed callbacks, idle and 60/90/120 Hz");
+    FramePump pump;
+    for(unsigned i=0;i<10000;++i)assert(!pump.arm(false));
+    assert(pump.arm(true));assert(!pump.arm(true));assert(!pump.arm(false));
+    pump.arrived();assert(!pump.arm(false));assert(pump.arm(true));
+    pump.arrived();assert(pump.arm(true));pump.arrived();
+    unsigned checked=0;
+    for(unsigned panel=24;panel<=240;++panel)for(unsigned rate=1;rate<=240;++rate){
+        BeatDivider divider;
+        unsigned count=0;
+        for(unsigned i=0;i<panel;++i){bool delivered=divider.tick(panel,rate);if(!i)assert(delivered);count+=delivered;}
+        assert(count==(rate<panel?rate:panel));++checked;
+    }
+    BeatDivider divider;
+    assert(divider.tick(120,60));assert(!divider.tick(120,60));
+    assert(divider.tick(90,60));assert(!divider.tick(90,60));assert(divider.tick(90,60));
+    divider.reset();assert(divider.tick(90,60));
+    assert(!divider.tick(0,60));assert(divider.tick(90,0));
+    printf("Cadence OK: 15600 queued frames, idle frame pump and %u fractional display/requested-rate combinations\n",checked);
 }
