@@ -24,11 +24,13 @@ void AChoreographer_registerRefreshRateCallback(void*,void(*)(i64_,void*),void*)
 void*AChoreographer_getInstance(); void AChoreographer_postFrameCallback64(void*,void(*)(u64,void*),void*); void*ALooper_prepare(int); int ALooper_pollOnce(int,int*,int*,void**); }
 #define LOG(...) __android_log_print(4,"msh",__VA_ARGS__)
 #include "display_lock.h"
+#include "wait_word.h"
 struct ScreenFutex {
   // ARM64 Linux futex syscall and the private wait/wake operations.
   static constexpr long number=98;
   static constexpr int waitPrivate=128,wakePrivate=129;
-  static void wait(unsigned* state,unsigned value){ syscall(number,state,waitPrivate,value,nullptr); }
+  template<class T> static void wait(T* state,T value){ syscall(number,state,waitPrivate,value,nullptr); }
+  template<class T> static void wakeAll(T* state){ syscall(number,state,wakePrivate,0x7fffffff); }
   static void wake(unsigned* state){ syscall(number,state,wakePrivate,1); }
 };
 using Lk=DisplayLock<ScreenFutex>;
@@ -308,7 +310,7 @@ static void*serve(void*p){ DTimeline*timeline=nullptr; u64 epoch=0; bool strict=
     if(!start)if(void*l=dlopen("libpixelspawn.so",2))start=(decltype(start))dlsym(l,"pixel_spawn");
     if(start&&!n)start(s,m->seq);
     break;
-  } else if(m->type==D_VIDEO){ video(s,*m,n?fds[0]:-1); for(int i=0;i<n;i++)close(fds[i]); break; } else if(m->type==D_FREE)buf_drop(m->seq,0,true); else if(m->type==D_SHOW){ show(*m,fds,n,epoch,strict,timeline); continue; } else if(m->type==D_DISPLAY){ while(!__atomic_load_n(&W,__ATOMIC_ACQUIRE))usleep(20000); strict=m->n==1||m->n==2;
+  } else if(m->type==D_VIDEO){ video(s,*m,n?fds[0]:-1); for(int i=0;i<n;i++)close(fds[i]); break; } else if(m->type==D_FREE)buf_drop(m->seq,0,true); else if(m->type==D_SHOW){ show(*m,fds,n,epoch,strict,timeline); continue; } else if(m->type==D_DISPLAY){ msh_native::waitNonzero<ScreenFutex>(W); strict=m->n==1||m->n==2;
     if(m->n==2&&!timeline){
       if(void*l=dlopen("libpixelspawn.so",2)){
         auto create=(DTimeline*(*)())dlsym(l,"pixel_timeline");
@@ -355,6 +357,6 @@ J void Java_moe_n4tsu_ash_Main_surface(void*env,void*,void*surface,int w,int h,i
       ASurfaceTransaction_apply(t);
       ASurfaceTransaction_delete(t);
     }
-    if(root)for(auto&s:sc)s=ASurfaceControl_create(root,"msh layer"); ANativeWindow_release(n); if(!W){ H=h; HZ=hz; DPI=dpi; __atomic_store_n(&W,w,__ATOMIC_RELEASE); }
+    if(root)for(auto&s:sc)s=ASurfaceControl_create(root,"msh layer"); ANativeWindow_release(n); if(!W){ H=h; HZ=hz; DPI=dpi; msh_native::publish<ScreenFutex>(W,w); }
     __atomic_store_n(&pace,hz,__ATOMIC_RELEASE);
     __atomic_store_n(&visible,root!=nullptr,__ATOMIC_RELEASE); if(root&&now_n)again(); LOG("surface %dx%d %d Hz",w,h,hz); } sl.unlock(); }
