@@ -77,7 +77,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     WindowInsetsController c = w.getInsetsController(); if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
     base = new File(getFilesDir(), id); root = new File(base, "root"); new File(base, "run").mkdirs(); watch(); Running.begin(this, id); registerReceiver(zones, new android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED)); battery(registerReceiver(power, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))); rt = getApplicationInfo().nativeLibraryDir + "/libmsh.so";
     // the name of the Wi-Fi network is a location matter for Android: asked for once, and without it the network has a made-up name
-    Store.colours(this, conf); cameras(new File(getFilesDir(), "camera.look").getPath()); ArrayList<String> want = new ArrayList<>(); // where one is refused, HarmonyOS does without it
+    Store.colours(this, conf); appCtx = getApplicationContext(); cameras(new File(getFilesDir(), "camera.look").getPath()); ArrayList<String> want = new ArrayList<>(); // where one is refused, HarmonyOS does without it
     if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked", false)) { want.add(android.Manifest.permission.ACCESS_FINE_LOCATION); want.add(android.Manifest.permission.ACCESS_COARSE_LOCATION); }
     if (conf.on("camera.on") && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked.camera", false)) want.add(android.Manifest.permission.CAMERA);
     if (conf.on("mic.on") && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked.mic", false)) want.add(android.Manifest.permission.RECORD_AUDIO);
@@ -496,6 +496,33 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     }, "msh-vib");
     t.setDaemon(true);
     t.start();
+  }
+  private static volatile android.content.Context appCtx;
+  static int torch(int cam, float level) {
+    try {
+      if (!Float.isFinite(level) || appCtx == null) return -1;
+      android.hardware.camera2.CameraManager cm = appCtx.getSystemService(android.hardware.camera2.CameraManager.class);
+      if (cm == null) return -2;
+      String target = null, first = null;
+      for (String cid : cm.getCameraIdList()) {
+        android.hardware.camera2.CameraCharacteristics cc = cm.getCameraCharacteristics(cid);
+        Boolean avail = cc.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+        if (!Boolean.TRUE.equals(avail)) continue;
+        if (first == null) first = cid;
+        if (cam >= 0) { if (cid.equals(String.valueOf(cam))) { target = cid; break; } }
+        else { Integer facing = cc.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING); if (facing != null && facing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK) { target = cid; break; } }
+      }
+      if (target == null && cam < 0) target = first;
+      if (target == null) return -4;
+      if (level <= 0f) cm.setTorchMode(target, false);
+      else if (android.os.Build.VERSION.SDK_INT >= 33) {
+        Integer max = cm.getCameraCharacteristics(target).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+        if (max != null && max > 1) cm.turnOnTorchWithStrengthLevel(target, Math.max(1, Math.min(max, Math.round(level * max))));
+        else cm.setTorchMode(target, true);
+      } else cm.setTorchMode(target, true);
+      android.util.Log.i("msh", "torch " + target + " level=" + level);
+      return 0;
+    } catch (Exception e) { android.util.Log.w("msh", "torch: " + e); return -5; }
   }
   static native int vibNext(int[] out, int cap);
   private boolean inPip;

@@ -77,6 +77,11 @@ jobs:
           sh drivers/vkbridge/build.sh
           sh tests/pixel/check.sh
           sh build.sh
+      - name: Verify optimized APK JNI contract
+        run: |
+          DEXDUMP=$(find "$ANDROID_HOME/build-tools" -name dexdump | sort -V | tail -1)
+          test -x "$DEXDUMP"
+          python3 tests/pixel/jni_apk.py build/droidmony.apk "$DEXDUMP"
       - name: Verify package and signature
         run: |
           unzip -tq build/droidmony.apk

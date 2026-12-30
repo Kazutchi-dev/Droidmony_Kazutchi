@@ -32,7 +32,21 @@ struct Table { bool there; i64_ stamp; u8 y[256]; signed char c[17][128*128][2];
 static int lies=-1,lay0=-1; static bool over(){ return lay0>=0&&lies>=0&&lies!=lay0; } // degrees Android has turned the screen by; -1: HarmonyOS for phones, which turns by itself
 extern "C" __attribute__((visibility("default"))) void Java_moe_n4tsu_ash_Main_lies(JNIEnv*,jclass,jint a){ lies=a; }
 static JavaVM*jvm; static jclass main_cls; static jmethodID torch_mid;
-extern "C" __attribute__((visibility("default"))) void Java_moe_n4tsu_ash_Main_cameras(JNIEnv*e,jclass cls,jstring path){ const char*p=e->GetStringUTFChars(path,nullptr); snprintf(look,sizeof look,"%s",p); e->ReleaseStringUTFChars(path,p); if(!jvm)e->GetJavaVM(&jvm); if(!main_cls)main_cls=(jclass)e->NewGlobalRef(cls); if(main_cls&&!torch_mid)torch_mid=e->GetStaticMethodID(main_cls,"torch","(IF)I"); }
+extern "C" __attribute__((visibility("default"))) void Java_moe_n4tsu_ash_Main_cameras(JNIEnv*e,jclass cls,jstring path){
+  if(path){
+    const char*p=e->GetStringUTFChars(path,nullptr);
+    if(p){ snprintf(look,sizeof look,"%s",p); e->ReleaseStringUTFChars(path,p); }
+    else if(e->ExceptionCheck())e->ExceptionClear();
+  }
+  if(torch_mid)return;
+  if(!jvm&&e->GetJavaVM(&jvm)!=JNI_OK)return;
+  jmethodID method=e->GetStaticMethodID(cls,"torch","(IF)I");
+  if(e->ExceptionCheck()){ e->ExceptionClear(); return; }
+  if(!method)return;
+  main_cls=(jclass)e->NewGlobalRef(cls);
+  if(e->ExceptionCheck()){ e->ExceptionClear(); return; }
+  if(main_cls)torch_mid=method;
+}
 static int torch_set(int cam,float level){ if(!jvm||!main_cls||!torch_mid)return -1; JNIEnv*e=nullptr; bool att=false; jint st=jvm->GetEnv((void**)&e,JNI_VERSION_1_6); if(st==JNI_EDETACHED){ if(jvm->AttachCurrentThread(&e,nullptr)||!e)return -1; att=true; } else if(st!=JNI_OK||!e)return -1; int r=(int)e->CallStaticIntMethod(main_cls,torch_mid,(jint)cam,(jfloat)level); if(e->ExceptionCheck()){ e->ExceptionClear(); r=-1; } if(att)jvm->DetachCurrentThread(); return r; }
 static float cl(float v){ return v<0?0:v>1?1:v; }
 static void through(const u8*t,float*c){ float p[3]; int i[3]; for(int k=0;k<3;k++){ p[k]=cl(c[k])*16; i[k]=(int)p[k]; if(i[k]>15)i[k]=15; p[k]-=(float)i[k]; } for(int k=0;k<3;k++){ float v=0; for(int n=0;n<8;n++){ int r=i[0]+(n&1),g=i[1]+(n>>1&1),b=i[2]+(n>>2); v+=t[4*((b*17+g)*17+r)+k]*((n&1)?p[0]:1-p[0])*((n&2)?p[1]:1-p[1])*((n&4)?p[2]:1-p[2]); } c[k]=v/255; } }
